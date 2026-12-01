@@ -1,6 +1,6 @@
 [package]
 name = "airjedi-net"
-version = "0.1.0"
+version = "0.1.6"
 edition = "2021"
 description = "design-b thin-mode transport: display components replicated agent -> client over bevy_replicon + renet"
 

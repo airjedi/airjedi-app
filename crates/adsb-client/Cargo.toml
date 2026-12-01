@@ -1,6 +1,6 @@
 [package]
 name = "adsb-client"
-version = "0.1.0"
+version = "0.1.6"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Chris Custine <124975+ccustine@users.noreply.github.com>"]

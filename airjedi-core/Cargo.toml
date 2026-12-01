@@ -1,6 +1,6 @@
 [package]
 name = "airjedi-core"
-version = "0.1.0"
+version = "0.1.6"
 edition = "2021"
 description = "Shared domain vocabulary and serializable display components for AirJedi (fusion agent + client)"
 
