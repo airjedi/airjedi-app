@@ -390,15 +390,14 @@ fn spawn_download(
                 };
             }
 
-            let request = ehttp::Request {
-                method: "GET".to_owned(),
-                url: url.clone(),
-                body: vec![],
-                headers: ehttp::Headers::new(&[
+            let request = ehttp::Request::new(
+                ehttp::Method::GET,
+                url.clone(),
+                ehttp::Headers::new(&[
                     ("User-Agent", "airjedi/1.0"),
                     ("Accept", &accept_mime),
                 ]),
-            };
+            );
 
             let result = {
                 let _guard = sem.acquire().await;

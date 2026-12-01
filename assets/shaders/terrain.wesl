@@ -7,14 +7,13 @@
 // HDR camera exposure) with a subtle directional shading term derived from
 // the terrain normal to give visual depth.
 
-#import bevy_pbr::{
-    mesh_bindings::mesh,
+import bevy_pbr::render::{
     mesh_functions,
-    forward_io::{Vertex, VertexOutput},
+    forward_io::{Vertex, VertexOutput, decompress_vertex},
     view_transformations::position_world_to_clip,
-}
+};
 
-// --- Material bind group (group 1) ---
+// --- Material bind group ---
 
 struct TerrainParams {
     elevation_scale: f32,
@@ -23,11 +22,11 @@ struct TerrainParams {
     transition_factor: f32,
 }
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: TerrainParams;
-@group(#{MATERIAL_BIND_GROUP}) @binding(1) var satellite_texture: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(2) var satellite_sampler: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(3) var heightmap_texture: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(4) var heightmap_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: TerrainParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var satellite_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var satellite_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var heightmap_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var heightmap_sampler: sampler;
 
 // Decode Terrarium PNG pixel to elevation in meters.
 // Terrarium encoding: height = R*256 + G + B/256 - 32768
@@ -48,9 +47,9 @@ fn sample_elevation(uv: vec2<f32>) -> f32 {
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
-    var vertex = vertex_in;
+    var vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
 
-    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
 
     // Sample heightmap at vertex UV and displace Y
     let elevation_m = sample_elevation(vertex.uv);
@@ -72,7 +71,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 
     out.world_normal = mesh_functions::mesh_normal_local_to_world(
         terrain_normal,
-        vertex.instance_index,
+        vertex_in.instance_index,
     );
 
     out.world_position = mesh_functions::mesh_position_local_to_world(
@@ -83,9 +82,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 
     out.uv = vertex.uv;
 
-#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
-    out.instance_index = vertex.instance_index;
-#endif
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
 
     return out;
 }

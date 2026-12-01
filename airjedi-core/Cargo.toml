@@ -9,8 +9,8 @@ description = "Shared domain vocabulary and serializable display components for 
 # enums that the app already registers. Both are needed regardless (bevy_ecs
 # pulls bevy_reflect), so this crate stays free of the heavy fusion deps
 # (nalgebra / kiddo / pathfinding) - that is the whole point of splitting it out.
-bevy_ecs = "0.19"
-bevy_reflect = "0.19"
+bevy_ecs = "0.20"
+bevy_reflect = "0.20"
 serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }

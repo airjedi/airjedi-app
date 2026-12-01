@@ -9,7 +9,7 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
 /// Shader asset path relative to `assets/`.
-const TERRAIN_SHADER: &str = "shaders/terrain.wgsl";
+const TERRAIN_SHADER: &str = "shaders/terrain.wesl";
 
 /// Uniform parameters passed to the terrain vertex/fragment shader.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
@@ -61,5 +61,25 @@ impl Material for TerrainMaterial {
 
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Opaque
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::shader::{Shader, ShaderImport};
+
+    #[test]
+    fn terrain_wesl_parses_and_resolves_imports() {
+        let source = include_str!("../../assets/shaders/terrain.wesl");
+        let shader = Shader::from_wesl(source, TERRAIN_SHADER);
+        assert!(
+            shader.imports.iter().any(|imp| matches!(
+                imp,
+                ShaderImport::Custom(path) if path.starts_with("bevy_pbr::render::")
+            )),
+            "terrain.wesl should parse as valid WESL with bevy_pbr::render imports, got: {:?}",
+            shader.imports
+        );
     }
 }

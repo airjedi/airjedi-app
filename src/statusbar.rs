@@ -61,6 +61,7 @@ pub struct ThinClientStatus {
 
 pub fn render_statusbar(
     mut contexts: EguiContexts,
+    mut panel_viewport: ResMut<crate::theme::EguiPanelViewport>,
     theme: Res<AppTheme>,
     feed_mgr: Option<Res<FeedConnectionManager>>,
     thin_status: Option<Res<ThinClientStatus>>,
@@ -121,11 +122,12 @@ pub fn render_statusbar(
     let show_popup = state.show_feed_popup;
     let msg_rate = state.message_rate;
 
-    egui::TopBottomPanel::bottom("statusbar")
-        .exact_height(STATUSBAR_HEIGHT)
-        .frame(frame)
-        .show_separator_line(false)
-        .show(ctx, |ui| {
+    panel_viewport.with_ui(ctx, |viewport_ui| {
+        egui::Panel::bottom("statusbar")
+            .exact_size(STATUSBAR_HEIGHT)
+            .frame(frame)
+            .show_separator_line(false)
+            .show(viewport_ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
@@ -214,6 +216,7 @@ pub fn render_statusbar(
                 });
             });
         });
+    });
 }
 
 /// Render the clickable feed status section: connection dot + aircraft count + msg/s.
@@ -339,7 +342,10 @@ fn render_feed_popup(
         .inner_margin(egui::Margin::same(8));
 
     egui::Area::new(egui::Id::new("feed_status_popup"))
-        .fixed_pos(egui::pos2(50.0, ui.ctx().screen_rect().bottom() - STATUSBAR_HEIGHT - 10.0))
+        .fixed_pos(egui::pos2(
+            50.0,
+            ui.ctx().viewport_rect().bottom() - STATUSBAR_HEIGHT - 10.0,
+        ))
         .pivot(egui::Align2::LEFT_BOTTOM)
         .interactable(true)
         .show(ui.ctx(), |ui| {

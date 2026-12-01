@@ -97,7 +97,7 @@ impl SdrTransport {
                     sample_rate as f64 / 1e6,
                 );
 
-                let source = match desperado::IqAsyncSource::from_rtlsdr(
+                let mut source = match desperado::IqAsyncSource::from_rtlsdr(
                     device_index,
                     center_freq,
                     sample_rate,
@@ -138,10 +138,13 @@ impl SdrTransport {
 
                 let rate = f64::from(sample_rate);
                 tokio::spawn(async move {
-                    rs1090::source::iqread::receiver(
-                        frame_tx, source, 0, rate, None,
+                    if let Err(e) = rs1090::source::iqread::receiver(
+                        frame_tx, &mut source, 0, rate, None,
                     )
-                    .await;
+                    .await
+                    {
+                        warn!("SDR: receiver ended with error: {e}");
+                    }
                 });
 
                 while let Some(msg) = frame_rx.recv().await {

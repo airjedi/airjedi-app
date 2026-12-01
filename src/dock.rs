@@ -248,8 +248,9 @@ impl CachedThemeColors {
 struct DockBehavior<'a> {
     world: &'a mut World,
     map_viewport_rect: &'a mut Option<egui::Rect>,
-    /// Panes closed via dock tab X button, processed after tree rendering.
-    closed_panes: Vec<DockPane>,
+    /// Panes closed via dock tab X button, processed after tree rendering
+    /// (mutating tile visibility mid-frame invalidates container rects in egui_tiles 0.17).
+    closed_panes: Vec<(TileId, DockPane)>,
     colors: CachedThemeColors,
 }
 
@@ -574,11 +575,10 @@ impl<'a> Behavior<DockPane> for DockBehavior<'a> {
     }
 
     fn on_tab_close(&mut self, tiles: &mut Tiles<DockPane>, tile_id: TileId) -> bool {
-        tiles.set_visible(tile_id, false);
         if let Some(egui_tiles::Tile::Pane(pane)) = tiles.get(tile_id) {
-            self.closed_panes.push(*pane);
+            self.closed_panes.push((tile_id, *pane));
         }
-        false // prevent removal, just hide
+        false // prevent removal; visibility is updated after tree.ui() completes
     }
 
     fn simplification_options(&self) -> SimplificationOptions {
@@ -589,6 +589,7 @@ impl<'a> Behavior<DockPane> for DockBehavior<'a> {
             prune_single_child_containers: false,
             all_panes_must_have_tabs: true,
             join_nested_linear_containers: false,
+            flatten_tabs_in_tabs: false,
         }
     }
 
@@ -840,8 +841,19 @@ pub fn render_dock_tree(world: &mut World) {
         // 6. Build DockBehavior and render the dock tree
         let mut map_viewport_rect: Option<egui::Rect> = None;
         let closed_panes;
+        let remaining_rect = world
+            .get_resource::<crate::theme::EguiPanelViewport>()
+            .and_then(|v| v.0)
+            .unwrap_or_else(|| egui_context.get_mut().viewport_rect());
 
         {
+            let mut viewport_ui = egui::Ui::new(
+                egui_context.get_mut().clone(),
+                egui::Id::new("viewport"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(remaining_rect),
+            );
             let mut behavior = DockBehavior {
                 world,
                 map_viewport_rect: &mut map_viewport_rect,
@@ -851,19 +863,20 @@ pub fn render_dock_tree(world: &mut World) {
 
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(egui::Color32::TRANSPARENT))
-                .show(egui_context.get_mut(), |ui| {
+                .show(&mut viewport_ui, |ui| {
                     dock_state.tree.ui(&mut behavior, ui);
                 });
 
             closed_panes = behavior.closed_panes;
         }
 
-        // 7. Route dock tab close events back to UiPanelManager
+        // 7. Apply deferred tab closes and route back to UiPanelManager
         if !closed_panes.is_empty() {
             let mut panels = world.resource_mut::<UiPanelManager>();
-            for closed_pane in &closed_panes {
+            for &(tile_id, closed_pane) in &closed_panes {
+                dock_state.tree.tiles.set_visible(tile_id, false);
                 if let Some(&(panel_id, _)) =
-                    PANEL_DOCK_MAP.iter().find(|(_, dp)| dp == closed_pane)
+                    PANEL_DOCK_MAP.iter().find(|(_, dp)| *dp == closed_pane)
                 {
                     panels.close_panel(panel_id);
                 }

@@ -14,7 +14,7 @@ fn level_to_u8(level: &Level) -> u8 {
 pub fn map_bds(decoded: &DecodedBds) -> Option<MessagePayload> {
     match decoded {
         DecodedBds::Bds20(id) => {
-            let callsign = id.callsign.trim().to_string();
+            let callsign = id.callsign.as_deref()?.trim().to_string();
             if callsign.is_empty() {
                 return None;
             }

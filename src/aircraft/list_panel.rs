@@ -384,11 +384,19 @@ pub fn render_aircraft_list_panel(
         .stroke(egui::Stroke::new(1.0, border_color))
         .inner_margin(egui::Margin::same(8));
 
-    egui::SidePanel::right("aircraft_list_panel")
-        .default_width(list_state.width)
+    let mut viewport_ui = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::new("aircraft_list_viewport"),
+        egui::UiBuilder::new()
+            .layer_id(egui::LayerId::background())
+            .max_rect(ctx.viewport_rect()),
+    );
+
+    egui::Panel::right("aircraft_list_panel")
+        .default_size(list_state.width)
         .resizable(true)
         .frame(panel_frame)
-        .show(ctx, |ui| {
+        .show(&mut viewport_ui, |ui| {
             // Header
             ui.horizontal(|ui| {
                 ui.label(
