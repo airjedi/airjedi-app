@@ -27,13 +27,15 @@ use crate::ui_panels::{PanelId, UiPanelManager};
 use crate::view3d::sky::{SunState, TimeState};
 use crate::view3d::View3DState;
 use crate::camera::PanToTarget;
+use crate::companion_display::CompanionDisplayState;
+use crate::config::CompanionProjectionMode;
 use crate::{Aircraft, MapState, ZoomState};
 
 // =============================================================================
 // DockPane - identifies each dockable panel
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DockPane {
     MapViewport,
     Debug,
@@ -53,6 +55,28 @@ pub enum DockPane {
 }
 
 impl DockPane {
+    /// All panes that can be projected to a secondary companion display.
+    pub const PROJECTABLE: &'static [DockPane] = &[
+        DockPane::AircraftList,
+        DockPane::Stats,
+        DockPane::Coverage,
+        DockPane::Airspace,
+        DockPane::Bookmarks,
+        DockPane::DataSources,
+        DockPane::Recording,
+        DockPane::Export,
+        DockPane::View3D,
+        DockPane::Ingest,
+        DockPane::Debug,
+        DockPane::Inspector,
+        DockPane::Settings,
+        DockPane::AircraftDetail,
+    ];
+
+    pub fn is_projectable(&self) -> bool {
+        !matches!(self, DockPane::MapViewport)
+    }
+
     pub fn display_name(&self) -> &'static str {
         match self {
             DockPane::MapViewport => "Map",
@@ -221,16 +245,16 @@ impl Default for DockTreeState {
 // =============================================================================
 
 #[derive(Clone, Copy)]
-struct CachedThemeColors {
-    bg_primary: egui::Color32,
-    bg_secondary: egui::Color32,
-    bg_secondary_alpha: egui::Color32,
-    text_primary: egui::Color32,
-    text_dim: egui::Color32,
+pub(crate) struct CachedThemeColors {
+    pub(crate) bg_primary: egui::Color32,
+    pub(crate) bg_secondary: egui::Color32,
+    pub(crate) bg_secondary_alpha: egui::Color32,
+    pub(crate) text_primary: egui::Color32,
+    pub(crate) text_dim: egui::Color32,
 }
 
 impl CachedThemeColors {
-    fn from_theme(theme: &AppTheme) -> Self {
+    pub(crate) fn from_theme(theme: &AppTheme) -> Self {
         Self {
             bg_primary: to_egui_color32(theme.bg_primary()),
             bg_secondary: to_egui_color32(theme.bg_secondary()),
@@ -251,6 +275,13 @@ struct DockBehavior<'a> {
     /// Panes closed via dock tab X button, processed after tree rendering
     /// (mutating tile visibility mid-frame invalidates container rects in egui_tiles 0.17).
     closed_panes: Vec<(TileId, DockPane)>,
+    /// Currently projected pane on the companion display (if active).
+    projected_pane: Option<DockPane>,
+    /// Whether a companion target display is currently connected.
+    companion_available: bool,
+    /// Deferred projection request triggered from a tab context menu:
+    /// `Some(Some(pane))` = project `pane`, `Some(None)` = stop projecting.
+    project_request: Option<Option<DockPane>>,
     colors: CachedThemeColors,
 }
 
@@ -309,259 +340,264 @@ const TAB_CORNER_RADIUS: f32 = 6.0;
 const TAB_H_PAD: f32 = 10.0;
 const TAB_GAP: f32 = 3.0;
 
+/// Render the contents of any non-map `DockPane` into the given `egui::Ui`.
+/// Shared between the primary `egui_tiles` dock tree and the secondary companion display.
+pub(crate) fn render_dock_pane(
+    world: &mut World,
+    bg: egui::Color32,
+    pane: DockPane,
+    ui: &mut egui::Ui,
+) {
+    match pane {
+        DockPane::MapViewport => {
+            render_pane_with_bg(bg, ui, |ui| {
+                ui.label("Map viewport is rendered on the primary window.");
+            });
+        }
+
+        DockPane::Debug => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    ResMut<DebugPanelState>,
+                    Option<Res<MapState>>,
+                    Option<Res<ZoomState>>,
+                )>::new(world);
+                let (mut debug, map, zoom) = state.get_mut(world).unwrap();
+                debug_panel::render_debug_pane_content(
+                    ui,
+                    &mut debug,
+                    map.as_deref(),
+                    zoom.as_deref(),
+                );
+            });
+        }
+
+        DockPane::Settings => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    ResMut<SettingsUiState>,
+                    ResMut<AppConfig>,
+                    ResMut<AppTheme>,
+                    Res<ThemeRegistry>,
+                    Option<ResMut<CompanionDisplayState>>,
+                )>::new(world);
+                let (mut settings_ui, mut app_config, mut theme, theme_registry, mut companion) =
+                    state.get_mut(world).unwrap();
+                config::render_settings_pane_content(
+                    ui,
+                    &mut settings_ui,
+                    &mut app_config,
+                    &mut theme,
+                    &theme_registry,
+                    companion.as_deref_mut(),
+                );
+            });
+        }
+
+        DockPane::AircraftList => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    ResMut<AircraftListState>,
+                    ResMut<DetailPanelState>,
+                    ResMut<CameraFollowState>,
+                    ResMut<PanToTarget>,
+                    Res<AircraftDisplayList>,
+                    Res<AppConfig>,
+                    Res<SessionClock>,
+                    Query<(
+                        &'static Aircraft,
+                        &'static TrailHistory,
+                        Option<&'static AircraftTypeInfo>,
+                        Option<&'static crate::aircraft::components::FusionDiagnostics>,
+                    )>,
+                    Res<AppTheme>,
+                    ResMut<HistoryChartState>,
+                    ResMut<HistoryChartActions>,
+                )>::new(world);
+                let (
+                    mut list,
+                    mut detail,
+                    mut follow,
+                    mut pan_to_target,
+                    display,
+                    app_config,
+                    clock,
+                    query,
+                    theme,
+                    mut history_chart,
+                    mut history_actions,
+                ) = state.get_mut(world).unwrap();
+                render_aircraft_list_pane_content(
+                    ui,
+                    &mut list,
+                    &mut detail,
+                    &mut follow,
+                    &mut pan_to_target,
+                    &display,
+                    &app_config,
+                    &clock,
+                    &query,
+                    &theme,
+                    &mut history_chart,
+                    &mut history_actions,
+                );
+            });
+        }
+
+        DockPane::AircraftDetail => {
+            render_pane_with_bg(bg, ui, |ui| {
+                ui.label("Select an aircraft from the Aircraft tab to view details.");
+            });
+        }
+
+        DockPane::Stats => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    Res<StatsPanelState>,
+                    Query<(&'static Aircraft, Option<&'static FusionDiagnostics>)>,
+                    Option<Res<FeedConnectionManager>>,
+                    Res<AppTheme>,
+                )>::new(world);
+                let (stats, query, feed_mgr, theme) = state.get_mut(world).unwrap();
+                render_stats_pane_content(ui, &stats, &query, feed_mgr.as_deref(), &theme);
+            });
+        }
+
+        DockPane::Bookmarks => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    ResMut<BookmarksPanelState>,
+                    ResMut<AppConfig>,
+                    ResMut<MapState>,
+                    ResMut<ZoomState>,
+                    Res<AircraftListState>,
+                    Query<&'static Aircraft>,
+                    Res<AppTheme>,
+                )>::new(world);
+                let (mut bookmarks, mut config, mut map, mut zoom, list, query, theme) =
+                    state.get_mut(world).unwrap();
+                bookmarks::render_bookmarks_pane_content(
+                    ui,
+                    &mut bookmarks,
+                    &mut config,
+                    &mut map,
+                    &mut zoom,
+                    &list,
+                    &query,
+                    &theme,
+                );
+            });
+        }
+
+        DockPane::Coverage => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<ResMut<CoverageState>>::new(world);
+                let mut coverage = state.get_mut(world).unwrap();
+                tools_window::render_coverage_tab(ui, &mut coverage);
+            });
+        }
+
+        DockPane::Airspace => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    ResMut<AirspaceDisplayState>,
+                    ResMut<AirspaceData>,
+                )>::new(world);
+                let (mut display, mut data) = state.get_mut(world).unwrap();
+                tools_window::render_airspace_tab(ui, &mut display, &mut data);
+            });
+        }
+
+        DockPane::DataSources => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    Option<ResMut<FeedConnectionManager>>,
+                    Option<Res<crate::statusbar::ThinClientStatus>>,
+                    ResMut<AppConfig>,
+                    ResMut<crate::location::FeedLocationUiState>,
+                )>::new(world);
+                let (feed_mgr, thin_status, mut app_config, mut location_ui) =
+                    state.get_mut(world).unwrap();
+                tools_window::render_data_sources_tab(
+                    ui,
+                    feed_mgr.as_deref(),
+                    thin_status.as_deref(),
+                    &mut app_config,
+                    &mut location_ui,
+                );
+            });
+        }
+
+        DockPane::Export => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<ResMut<ExportState>>::new(world);
+                let mut export = state.get_mut(world).unwrap();
+                tools_window::render_export_tab(ui, &mut export);
+            });
+        }
+
+        DockPane::Recording => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state =
+                    SystemState::<(ResMut<RecordingState>, ResMut<PlaybackState>)>::new(world);
+                let (mut recording, mut playback) = state.get_mut(world).unwrap();
+                tools_window::render_recording_tab(ui, &mut recording, &mut playback);
+            });
+        }
+
+        DockPane::View3D => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    ResMut<View3DState>,
+                    ResMut<crate::terrain::TerrainState>,
+                    ResMut<TimeState>,
+                    Res<SunState>,
+                    Option<ResMut<crate::tiles::GridOverlay>>,
+                )>::new(world);
+                let (mut view3d, mut terrain, mut time, sun, mut grid) =
+                    state.get_mut(world).unwrap();
+                tools_window::render_view3d_tab(
+                    ui,
+                    &mut view3d,
+                    &mut terrain,
+                    &mut time,
+                    &sun,
+                    grid.as_deref_mut(),
+                );
+            });
+        }
+
+        DockPane::Ingest => {
+            render_pane_with_bg(bg, ui, |ui| {
+                let mut state = SystemState::<(
+                    Option<Res<crate::data_ingest::IngestStatus>>,
+                    ResMut<AppConfig>,
+                    Option<ResMut<crate::data_ingest::IngestUiState>>,
+                )>::new(world);
+                let (ingest_status, mut app_config, mut ingest_ui) = state.get_mut(world).unwrap();
+                tools_window::render_ingest_tab(
+                    ui,
+                    ingest_status.as_deref(),
+                    &mut app_config,
+                    ingest_ui.as_deref_mut(),
+                );
+            });
+        }
+
+        DockPane::Inspector => {
+            render_pane_with_bg(bg, ui, |ui| {
+                inspector::render_inspector_pane_content(world, ui);
+            });
+        }
+    }
+}
+
 impl<'a> Behavior<DockPane> for DockBehavior<'a> {
     fn pane_ui(&mut self, ui: &mut egui::Ui, _tile_id: TileId, pane: &mut DockPane) -> UiResponse {
-        let bg = self.colors.bg_primary;
-
-        match pane {
-            DockPane::MapViewport => {
-                *self.map_viewport_rect = Some(ui.max_rect());
-            }
-
-            DockPane::Debug => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        ResMut<DebugPanelState>,
-                        Option<Res<MapState>>,
-                        Option<Res<ZoomState>>,
-                    )>::new(world);
-                    let (mut debug, map, zoom) = state.get_mut(world).unwrap();
-                    debug_panel::render_debug_pane_content(
-                        ui,
-                        &mut debug,
-                        map.as_deref(),
-                        zoom.as_deref(),
-                    );
-                });
-            }
-
-            DockPane::Settings => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        ResMut<SettingsUiState>,
-                        ResMut<AppConfig>,
-                        ResMut<AppTheme>,
-                        Res<ThemeRegistry>,
-                    )>::new(world);
-                    let (mut settings_ui, mut app_config, mut theme, theme_registry) =
-                        state.get_mut(world).unwrap();
-                    config::render_settings_pane_content(
-                        ui,
-                        &mut settings_ui,
-                        &mut app_config,
-                        &mut theme,
-                        &theme_registry,
-                    );
-                });
-            }
-
-            DockPane::AircraftList => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        ResMut<AircraftListState>,
-                        ResMut<DetailPanelState>,
-                        ResMut<CameraFollowState>,
-                        ResMut<PanToTarget>,
-                        Res<AircraftDisplayList>,
-                        Res<AppConfig>,
-                        Res<SessionClock>,
-                        Query<(
-                            &'static Aircraft,
-                            &'static TrailHistory,
-                            Option<&'static AircraftTypeInfo>,
-                            Option<&'static crate::aircraft::components::FusionDiagnostics>,
-                        )>,
-                        Res<AppTheme>,
-                        ResMut<HistoryChartState>,
-                        ResMut<HistoryChartActions>,
-                    )>::new(world);
-                    let (
-                        mut list,
-                        mut detail,
-                        mut follow,
-                        mut pan_to_target,
-                        display,
-                        app_config,
-                        clock,
-                        query,
-                        theme,
-                        mut history_chart,
-                        mut history_actions,
-                    ) = state.get_mut(world).unwrap();
-                    render_aircraft_list_pane_content(
-                        ui,
-                        &mut list,
-                        &mut detail,
-                        &mut follow,
-                        &mut pan_to_target,
-                        &display,
-                        &app_config,
-                        &clock,
-                        &query,
-                        &theme,
-                        &mut history_chart,
-                        &mut history_actions,
-                    );
-                });
-            }
-
-            DockPane::AircraftDetail => {
-                render_pane_with_bg(bg, ui, |ui| {
-                    ui.label("Select an aircraft from the Aircraft tab to view details.");
-                });
-            }
-
-            DockPane::Stats => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        Res<StatsPanelState>,
-                        Query<(&'static Aircraft, Option<&'static FusionDiagnostics>)>,
-                        Option<Res<FeedConnectionManager>>,
-                        Res<AppTheme>,
-                    )>::new(world);
-                    let (stats, query, feed_mgr, theme) = state.get_mut(world).unwrap();
-                    render_stats_pane_content(ui, &stats, &query, feed_mgr.as_deref(), &theme);
-                });
-            }
-
-            DockPane::Bookmarks => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        ResMut<BookmarksPanelState>,
-                        ResMut<AppConfig>,
-                        ResMut<MapState>,
-                        ResMut<ZoomState>,
-                        Res<AircraftListState>,
-                        Query<&'static Aircraft>,
-                        Res<AppTheme>,
-                    )>::new(world);
-                    let (mut bookmarks, mut config, mut map, mut zoom, list, query, theme) =
-                        state.get_mut(world).unwrap();
-                    bookmarks::render_bookmarks_pane_content(
-                        ui,
-                        &mut bookmarks,
-                        &mut config,
-                        &mut map,
-                        &mut zoom,
-                        &list,
-                        &query,
-                        &theme,
-                    );
-                });
-            }
-
-            DockPane::Coverage => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<ResMut<CoverageState>>::new(world);
-                    let mut coverage = state.get_mut(world).unwrap();
-                    tools_window::render_coverage_tab(ui, &mut coverage);
-                });
-            }
-
-            DockPane::Airspace => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        ResMut<AirspaceDisplayState>,
-                        ResMut<AirspaceData>,
-                    )>::new(world);
-                    let (mut display, mut data) = state.get_mut(world).unwrap();
-                    tools_window::render_airspace_tab(ui, &mut display, &mut data);
-                });
-            }
-
-            DockPane::DataSources => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        Option<ResMut<FeedConnectionManager>>,
-                        Option<Res<crate::statusbar::ThinClientStatus>>,
-                        ResMut<AppConfig>,
-                        ResMut<crate::location::FeedLocationUiState>,
-                    )>::new(world);
-                    let (feed_mgr, thin_status, mut app_config, mut location_ui) =
-                        state.get_mut(world).unwrap();
-                    tools_window::render_data_sources_tab(
-                        ui,
-                        feed_mgr.as_deref(),
-                        thin_status.as_deref(),
-                        &mut app_config,
-                        &mut location_ui,
-                    );
-                });
-            }
-
-            DockPane::Export => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<ResMut<ExportState>>::new(world);
-                    let mut export = state.get_mut(world).unwrap();
-                    tools_window::render_export_tab(ui, &mut export);
-                });
-            }
-
-            DockPane::Recording => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state =
-                        SystemState::<(ResMut<RecordingState>, ResMut<PlaybackState>)>::new(world);
-                    let (mut recording, mut playback) = state.get_mut(world).unwrap();
-                    tools_window::render_recording_tab(ui, &mut recording, &mut playback);
-                });
-            }
-
-            DockPane::View3D => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        ResMut<View3DState>,
-                        ResMut<crate::terrain::TerrainState>,
-                        ResMut<TimeState>,
-                        Res<SunState>,
-                        Option<ResMut<crate::tiles::GridOverlay>>,
-                    )>::new(world);
-                    let (mut view3d, mut terrain, mut time, sun, mut grid) = state.get_mut(world).unwrap();
-                    tools_window::render_view3d_tab(
-                        ui,
-                        &mut view3d,
-                        &mut terrain,
-                        &mut time,
-                        &sun,
-                        grid.as_deref_mut(),
-                    );
-                });
-            }
-
-            DockPane::Ingest => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    let mut state = SystemState::<(
-                        Option<Res<crate::data_ingest::IngestStatus>>,
-                        ResMut<AppConfig>,
-                        Option<ResMut<crate::data_ingest::IngestUiState>>,
-                    )>::new(world);
-                    let (ingest_status, mut app_config, mut ingest_ui) = state.get_mut(world).unwrap();
-                    tools_window::render_ingest_tab(
-                        ui,
-                        ingest_status.as_deref(),
-                        &mut app_config,
-                        ingest_ui.as_deref_mut(),
-                    );
-                });
-            }
-
-            DockPane::Inspector => {
-                let world = &mut *self.world;
-                render_pane_with_bg(bg, ui, |ui| {
-                    inspector::render_inspector_pane_content(world, ui);
-                });
-            }
+        if matches!(pane, DockPane::MapViewport) {
+            *self.map_viewport_rect = Some(ui.max_rect());
+        } else {
+            render_dock_pane(self.world, self.colors.bg_primary, *pane, ui);
         }
         UiResponse::None
     }
@@ -740,6 +776,33 @@ impl<'a> Behavior<DockPane> for DockBehavior<'a> {
             }
         }
 
+        // Right-click context menu for projecting any non-map pane to the companion display
+        if pane.is_projectable() {
+            let is_projected = self.projected_pane == Some(pane);
+            let available = self.companion_available;
+            response.context_menu(|ui| {
+                if is_projected {
+                    if ui.button("Return to Main Window").clicked() {
+                        self.project_request = Some(None);
+                        ui.close();
+                    }
+                } else {
+                    let label = if available {
+                        "Project to Companion Display"
+                    } else {
+                        "Project to Companion Display (no display detected)"
+                    };
+                    if ui
+                        .add_enabled(available, egui::Button::new(label))
+                        .clicked()
+                    {
+                        self.project_request = Some(Some(pane));
+                        ui.close();
+                    }
+                }
+            });
+        }
+
         self.on_tab_button(tiles, tile_id, response)
     }
 }
@@ -800,12 +863,36 @@ pub fn render_dock_tree(world: &mut World) {
             info!("Dock layout reset to defaults");
         }
 
+        // Read companion display state before mutating dock tree visibility
+        let (projected_pane, hide_projected_in_main, companion_available) = {
+            let mode = world
+                .get_resource::<AppConfig>()
+                .map(|c| c.companion_display.mode)
+                .unwrap_or_default();
+            if let Some(companion) = world.get_resource::<CompanionDisplayState>() {
+                let active_pane = if companion.is_window_open() {
+                    companion.projected_pane
+                } else {
+                    None
+                };
+                (
+                    active_pane,
+                    active_pane.is_some() && mode == CompanionProjectionMode::Move,
+                    companion.has_target_display(),
+                )
+            } else {
+                (None, false, false)
+            }
+        };
+
         // 4. Sync UiPanelManager state to dock tile visibility
         {
             let panels = world.resource::<UiPanelManager>();
             for &(panel_id, dock_pane) in PANEL_DOCK_MAP {
                 if let Some(&tile_id) = dock_state.pane_tile_ids.get(&dock_pane) {
-                    let should_be_visible = panels.is_open(panel_id);
+                    let hidden_by_projection =
+                        hide_projected_in_main && projected_pane == Some(dock_pane);
+                    let should_be_visible = panels.is_open(panel_id) && !hidden_by_projection;
                     dock_state
                         .tree
                         .tiles
@@ -845,6 +932,7 @@ pub fn render_dock_tree(world: &mut World) {
             .get_resource::<crate::theme::EguiPanelViewport>()
             .and_then(|v| v.0)
             .unwrap_or_else(|| egui_context.get_mut().viewport_rect());
+        let project_request;
 
         {
             let mut viewport_ui = egui::Ui::new(
@@ -858,6 +946,9 @@ pub fn render_dock_tree(world: &mut World) {
                 world,
                 map_viewport_rect: &mut map_viewport_rect,
                 closed_panes: Vec::new(),
+                projected_pane,
+                companion_available,
+                project_request: None,
                 colors,
             };
 
@@ -868,6 +959,21 @@ pub fn render_dock_tree(world: &mut World) {
                 });
 
             closed_panes = behavior.closed_panes;
+            project_request = behavior.project_request;
+        }
+
+        // 6b. Apply deferred companion display projection request from tab context menu
+        if let Some(req) = project_request {
+            if let Some(mut companion) = world.get_resource_mut::<CompanionDisplayState>() {
+                match req {
+                    Some(pane) => companion.request_project(pane),
+                    None => companion.request_close(),
+                }
+            }
+            if let Some(mut app_config) = world.get_resource_mut::<AppConfig>() {
+                app_config.companion_display.projected_pane = req;
+                config::save_config(&app_config);
+            }
         }
 
         // 7. Apply deferred tab closes and route back to UiPanelManager

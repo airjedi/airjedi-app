@@ -111,7 +111,7 @@ pub fn toggle_measurement_mode(
 pub fn handle_measurement_clicks(
     mut state: ResMut<MeasurementState>,
     mouse_button: Res<ButtonInput<MouseButton>>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<crate::MapCamera>>,
     map_state: Res<MapState>,
     zoom_state: Res<ZoomState>,
@@ -317,7 +317,7 @@ pub fn update_measurement_line(
 pub fn render_measurement_tooltip(
     state: Res<MeasurementState>,
     mut contexts: EguiContexts,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     if !state.active {
         return;

@@ -338,7 +338,7 @@ pub(crate) fn update_aircraft_positions(
 fn cull_offscreen_aircraft(
     camera_query: Query<(&Transform, &Projection), With<MapCamera>>,
     mut aircraft_query: Query<(&Transform, &mut Visibility), (With<Aircraft>, Without<MapCamera>)>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     view3d_state: Res<view3d::View3DState>,
 ) {
     // In 3D mode, perspective frustum culling is handled by Bevy's built-in

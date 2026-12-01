@@ -244,7 +244,7 @@ pub fn manage_selection_outline(
 /// AircraftCamera, then picks the nearest aircraft within a pixel radius.
 pub fn pick_aircraft_2d(
     mouse_button: Res<ButtonInput<MouseButton>>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<crate::AircraftCamera>>,
     aircraft_query: Query<(Entity, &Aircraft, &GlobalTransform)>,
     mut list_state: ResMut<AircraftListState>,
@@ -366,7 +366,7 @@ fn find_aircraft_ancestor(
 /// over the ray source and entity filtering.
 pub fn pick_aircraft_3d(
     mouse_button: Res<ButtonInput<MouseButton>>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera_3d: Query<(&Camera, &GlobalTransform), With<crate::AircraftCamera>>,
     mut raycast: MeshRayCast,
     aircraft_query: Query<(Entity, &Aircraft)>,

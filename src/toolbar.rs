@@ -8,6 +8,9 @@ use crate::tiles::{DownloadTilesRequest, MapTile};
 
 use egui_phosphor::regular;
 
+use crate::companion_display::CompanionDisplayState;
+use crate::config::{self, AppConfig, CompanionProjectionMode};
+use crate::dock::DockPane;
 use crate::theme::{to_egui_color32, to_egui_color32_alpha, AppTheme};
 use crate::ui_panels::{PanelId, UiPanelManager};
 use crate::MapState;
@@ -25,6 +28,8 @@ pub fn render_toolbar(
     mut commands: Commands,
     tile_query: Query<Entity, With<MapTile>>,
     theme: Res<AppTheme>,
+    mut companion: Option<ResMut<CompanionDisplayState>>,
+    mut app_config: ResMut<AppConfig>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -206,6 +211,116 @@ pub fn render_toolbar(
                     inactive_color,
                     active_bg,
                 );
+
+                // -- Companion Display projector button --
+                if let Some(ref mut companion_state) = companion {
+                    let is_open = companion_state.is_window_open();
+                    let has_display = companion_state.has_target_display();
+                    let icon_color = if is_open {
+                        active_color
+                    } else if has_display {
+                        to_egui_color32(theme.text_primary())
+                    } else {
+                        inactive_color
+                    };
+                    let mut btn = egui::Button::new(
+                        egui::RichText::new(regular::MONITOR)
+                            .font(crate::theme::icon_font_id(16.0, ctx))
+                            .color(icon_color),
+                    )
+                    .min_size(egui::vec2(28.0, 22.0));
+                    if is_open {
+                        btn = btn.fill(active_bg);
+                    }
+                    let tooltip = if is_open {
+                        format!(
+                            "Companion Display: {} (click to switch/close)",
+                            companion_state
+                                .projected_pane
+                                .map(|p| p.display_name())
+                                .unwrap_or("Active")
+                        )
+                    } else if let Some(ref m) = companion_state.matched_monitor {
+                        format!(
+                            "Companion Display ready: {} ({}x{})",
+                            m.display_name, m.physical_width, m.physical_height
+                        )
+                    } else {
+                        "Companion Display (no target display detected)".to_string()
+                    };
+
+                    let comp_btn = ui.add(btn).on_hover_text(tooltip);
+                    egui::Popup::menu(&comp_btn).show(|ui| {
+                        ui.set_min_width(190.0);
+                        if let Some(ref m) = companion_state.matched_monitor {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} ({}x{})",
+                                    m.display_name, m.physical_width, m.physical_height
+                                ))
+                                .small()
+                                .color(egui::Color32::from_rgb(120, 210, 140)),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("No companion display detected")
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                        }
+                        ui.separator();
+
+                        let mut changed = false;
+                        for &pane in DockPane::PROJECTABLE {
+                            let selected = is_open && companion_state.projected_pane == Some(pane);
+                            if ui
+                                .add_enabled(
+                                    has_display,
+                                    egui::Button::selectable(selected, pane.display_name()),
+                                )
+                                .clicked()
+                            {
+                                companion_state.request_project(pane);
+                                app_config.companion_display.projected_pane = Some(pane);
+                                changed = true;
+                                ui.close();
+                            }
+                        }
+
+                        if is_open {
+                            ui.separator();
+                            if ui.button("Return to Main Window").clicked() {
+                                companion_state.request_close();
+                                app_config.companion_display.projected_pane = None;
+                                changed = true;
+                                ui.close();
+                            }
+                        }
+
+                        ui.separator();
+                        let mode_label = match app_config.companion_display.mode {
+                            CompanionProjectionMode::Move => "Mode: Move (switch to Mirror)",
+                            CompanionProjectionMode::Mirror => "Mode: Mirror (switch to Move)",
+                        };
+                        if ui.button(mode_label).clicked() {
+                            app_config.companion_display.mode =
+                                match app_config.companion_display.mode {
+                                    CompanionProjectionMode::Move => {
+                                        CompanionProjectionMode::Mirror
+                                    }
+                                    CompanionProjectionMode::Mirror => {
+                                        CompanionProjectionMode::Move
+                                    }
+                                };
+                            changed = true;
+                            ui.close();
+                        }
+
+                        if changed {
+                            config::save_config(&app_config);
+                        }
+                    });
+                }
 
                 // -- Clear Cache button (action, not a panel toggle) --
                 let icon_dim = to_egui_color32(theme.text_dim());

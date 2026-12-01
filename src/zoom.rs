@@ -144,7 +144,7 @@ pub(crate) fn handle_zoom(
     mut map_state: ResMut<MapState>,
     mut zoom_state: ResMut<ZoomState>,
     mut download_events: MessageWriter<DownloadTilesRequest>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut tile_query: Query<(&mut TileFadeState, &mut Transform), With<MapTile>>,
     logger: Option<Res<ZoomDebugLogger>>,
     mut contexts: EguiContexts,
@@ -347,7 +347,7 @@ pub(crate) fn handle_pinch_zoom(
     mut map_state: ResMut<MapState>,
     mut zoom_state: ResMut<ZoomState>,
     mut download_events: MessageWriter<DownloadTilesRequest>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut tile_query: Query<(&mut TileFadeState, &mut Transform), With<MapTile>>,
     mut contexts: EguiContexts,
     dock_state: Res<dock::DockTreeState>,
@@ -451,7 +451,7 @@ pub(crate) fn apply_camera_zoom(
     mut zoom_state: ResMut<ZoomState>,
     map_state: Res<crate::map::MapState>,
     mut camera_query: Query<&mut Projection, With<MapCamera>>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     if let Ok(mut projection) = camera_query.single_mut() {
         if let Projection::Orthographic(ref mut ortho) = projection.as_mut() {

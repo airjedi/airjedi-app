@@ -270,7 +270,7 @@ pub fn update_sky_visibility(
 pub fn sync_sky_camera(
     state: Res<View3DState>,
     main_camera: Query<(&Transform, &Projection), (With<crate::MapCamera>, Without<StarField>)>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     zoom_state: Res<crate::ZoomState>,
     mut star_query: Query<&mut Transform, (With<StarField>, Without<crate::MapCamera>)>,
 ) {

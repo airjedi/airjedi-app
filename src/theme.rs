@@ -655,6 +655,45 @@ impl EguiPanelViewport {
     }
 }
 
+/// Install the Inter and Phosphor icon fonts into an egui context.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    // Use Inter for crisp UI text at small sizes
+    let inter_data = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+    fonts.font_data.insert(
+        "Inter".to_owned(),
+        egui::FontData::from_static(inter_data).into(),
+    );
+    fonts
+        .families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "Inter".to_owned());
+
+    // Load Phosphor icon font into a dedicated family so it doesn't
+    // conflict with Inter's PUA mappings. Use icon_font_family()
+    // when rendering icon text.
+    fonts.font_data.insert(
+        "phosphor".to_owned(),
+        egui_phosphor::Variant::Regular.font_data().into(),
+    );
+    fonts.families.insert(
+        icon_font_family(),
+        vec!["phosphor".to_owned(), "Inter".to_owned()],
+    );
+
+    ctx.set_fonts(fonts);
+}
+
+/// Apply the active theme's egui Style to a given egui context.
+pub fn apply_theme_to_ctx(theme: &AppTheme, ctx: &egui::Context) {
+    let mut style = theme.egui_style();
+    // Remove default margins so panels sit flush against each other
+    style.spacing.window_margin = egui::Margin::ZERO;
+    ctx.set_global_style(style);
+}
+
 /// System that applies the active theme's egui Style whenever `AppTheme` changes.
 /// Also loads the Phosphor icon font on first run and resets `EguiPanelViewport`.
 pub fn apply_egui_theme(
@@ -668,39 +707,10 @@ pub fn apply_egui_theme(
     };
     panel_viewport.reset(ctx);
     if !*fonts_loaded {
-        let mut fonts = egui::FontDefinitions::default();
-
-        // Use Inter for crisp UI text at small sizes
-        let inter_data = include_bytes!("../assets/fonts/Inter-Regular.ttf");
-        fonts.font_data.insert(
-            "Inter".to_owned(),
-            egui::FontData::from_static(inter_data).into(),
-        );
-        fonts
-            .families
-            .get_mut(&egui::FontFamily::Proportional)
-            .unwrap()
-            .insert(0, "Inter".to_owned());
-
-        // Load Phosphor icon font into a dedicated family so it doesn't
-        // conflict with Inter's PUA mappings. Use icon_font_family()
-        // when rendering icon text.
-        fonts.font_data.insert(
-            "phosphor".to_owned(),
-            egui_phosphor::Variant::Regular.font_data().into(),
-        );
-        fonts.families.insert(
-            icon_font_family(),
-            vec!["phosphor".to_owned(), "Inter".to_owned()],
-        );
-
-        ctx.set_fonts(fonts);
+        install_fonts(ctx);
         *fonts_loaded = true;
     }
     if theme.is_changed() {
-        let mut style = theme.egui_style();
-        // Remove default margins so panels sit flush against each other
-        style.spacing.window_margin = egui::Margin::ZERO;
-        ctx.set_global_style(style);
+        apply_theme_to_ctx(&theme, ctx);
     }
 }

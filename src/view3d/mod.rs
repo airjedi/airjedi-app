@@ -454,7 +454,7 @@ pub fn update_3d_camera(
         (&mut Transform, &mut Projection),
         (With<crate::AircraftCamera>, Without<crate::MapCamera>),
     >,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     zoom_state: Res<crate::ZoomState>,
     map_state: Res<crate::MapState>,
     local_origin: Res<crate::tiles::LocalOrigin>,

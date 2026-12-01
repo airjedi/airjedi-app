@@ -83,7 +83,7 @@ pub(crate) fn handle_pan_drag(
     zoom_state: Res<ZoomState>,
     mut download_events: MessageWriter<DownloadTilesRequest>,
     mut follow_state: ResMut<crate::aircraft::CameraFollowState>,
-    window_query: Query<&Window>,
+    window_query: Query<&Window, With<bevy::window::PrimaryWindow>>,
     egui_wants: Res<EguiWantsPointer>,
     view3d_state: Res<view3d::View3DState>,
 ) {

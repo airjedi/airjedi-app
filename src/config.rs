@@ -143,6 +143,76 @@ pub struct AppConfig {
     pub data_ingest: DataIngestConfig,
     #[serde(default = "default_interpolation_enabled")]
     pub interpolation_enabled: bool,
+    #[serde(default)]
+    pub companion_display: CompanionDisplayConfig,
+}
+
+fn default_companion_edid() -> Option<String> {
+    Some("48f4:5211".to_string())
+}
+
+fn default_companion_scale() -> f32 {
+    1.75
+}
+
+/// How projecting a pane to the companion display affects the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CompanionProjectionMode {
+    /// Hide the projected pane from the main dock while active; auto-return on close/unplug.
+    #[default]
+    Move,
+    /// Keep the projected pane visible in both the main dock and the companion display.
+    Mirror,
+}
+
+impl CompanionProjectionMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            CompanionProjectionMode::Move => "Move (pop-out)",
+            CompanionProjectionMode::Mirror => "Mirror (keep in both)",
+        }
+    }
+}
+
+/// Configuration for projecting a pane fullscreen to a secondary mini display
+/// (e.g. Tobenone USB-C mini display dock).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CompanionDisplayConfig {
+    /// Automatically re-open the last projected pane when the target display connects.
+    #[serde(default = "default_true")]
+    pub auto_connect: bool,
+    /// Move (pop-out) vs Mirror (OBS-style) behavior in the main window.
+    #[serde(default)]
+    pub mode: CompanionProjectionMode,
+    /// Preferred target monitor EDID `vendor:product` hex string (e.g. `"48f4:5211"`).
+    #[serde(default = "default_companion_edid")]
+    pub target_edid: Option<String>,
+    /// Optional fallback monitor name substring when EDID is unavailable.
+    #[serde(default)]
+    pub target_name: Option<String>,
+    /// Independent egui zoom factor for the companion window (`1.0..=3.0`).
+    #[serde(default = "default_companion_scale")]
+    pub ui_scale: f32,
+    /// Last projected pane, persisted across sessions and display hot-plugs.
+    #[serde(default)]
+    pub projected_pane: Option<crate::dock::DockPane>,
+    /// Whether to show the compact header bar on the companion display.
+    #[serde(default = "default_true")]
+    pub show_header: bool,
+}
+
+impl Default for CompanionDisplayConfig {
+    fn default() -> Self {
+        Self {
+            auto_connect: true,
+            mode: CompanionProjectionMode::Move,
+            target_edid: default_companion_edid(),
+            target_name: None,
+            ui_scale: default_companion_scale(),
+            projected_pane: None,
+            show_header: true,
+        }
+    }
 }
 
 fn default_agent_endpoint() -> String {
@@ -626,6 +696,7 @@ impl Default for AppConfig {
             appearance: AppearanceConfig::default(),
             data_ingest: DataIngestConfig::default(),
             interpolation_enabled: true,
+            companion_display: CompanionDisplayConfig::default(),
         }
     }
 }
@@ -831,6 +902,7 @@ impl SettingsUiState {
             appearance: AppearanceConfig::default(),
             data_ingest: self.data_ingest.clone(),
             interpolation_enabled: self.interpolation_enabled,
+            companion_display: CompanionDisplayConfig::default(),
         })
     }
 }
@@ -844,6 +916,7 @@ pub fn render_settings_pane_content(
     app_config: &mut AppConfig,
     app_theme: &mut AppTheme,
     theme_registry: &ThemeRegistry,
+    companion: Option<&mut crate::companion_display::CompanionDisplayState>,
 ) {
     ui.heading("Settings");
     ui.separator();
@@ -961,6 +1034,205 @@ pub fn render_settings_pane_content(
         );
     });
 
+    ui.add_space(12.0);
+
+    // Companion Display section (live-applied & saved)
+    ui.collapsing("Companion Display", |ui| {
+        let mut changed = false;
+        let cd = &mut app_config.companion_display;
+
+        if let Some(companion) = companion {
+            let status_text = if let Some(ref target) = companion.matched_monitor {
+                format!(
+                    "Connected: {} ({}x{}{})",
+                    target.display_name,
+                    target.physical_width,
+                    target.physical_height,
+                    target
+                        .edid_key
+                        .as_ref()
+                        .map(|e| format!(", EDID {}", e))
+                        .unwrap_or_default()
+                )
+            } else {
+                "No matching secondary display detected".to_string()
+            };
+            ui.label(
+                egui::RichText::new(status_text)
+                    .size(11.0)
+                    .color(if companion.matched_monitor.is_some() {
+                        egui::Color32::from_rgb(120, 210, 140)
+                    } else {
+                        egui::Color32::GRAY
+                    }),
+            );
+            ui.add_space(6.0);
+
+            // Target monitor picker
+            ui.horizontal(|ui| {
+                ui.label("Target Display:");
+                let current_label = match (&cd.target_edid, &cd.target_name) {
+                    (Some(edid), _) => format!("EDID {}", edid),
+                    (None, Some(name)) => name.clone(),
+                    (None, None) => "Auto (first secondary)".to_string(),
+                };
+                egui::ComboBox::from_id_salt("companion_target_display")
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                cd.target_edid.as_deref() == Some("48f4:5211"),
+                                "Tobenone Mini Display (EDID 48f4:5211)",
+                            )
+                            .clicked()
+                        {
+                            cd.target_edid = Some("48f4:5211".to_string());
+                            cd.target_name = None;
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_label(
+                                cd.target_edid.is_none() && cd.target_name.is_none(),
+                                "Auto (first secondary display)",
+                            )
+                            .clicked()
+                        {
+                            cd.target_edid = None;
+                            cd.target_name = None;
+                            changed = true;
+                        }
+                        for mon in &companion.available_monitors {
+                            if mon.is_primary {
+                                continue;
+                            }
+                            let label = if let Some(ref edid) = mon.edid_key {
+                                format!(
+                                    "{} ({}x{}, EDID {})",
+                                    mon.display_name, mon.physical_width, mon.physical_height, edid
+                                )
+                            } else {
+                                format!(
+                                    "{} ({}x{})",
+                                    mon.display_name, mon.physical_width, mon.physical_height
+                                )
+                            };
+                            let selected = mon.edid_key.is_some()
+                                && cd.target_edid == mon.edid_key;
+                            if ui.selectable_label(selected, label).clicked() {
+                                if let Some(ref edid) = mon.edid_key {
+                                    cd.target_edid = Some(edid.clone());
+                                    cd.target_name = None;
+                                } else {
+                                    cd.target_edid = None;
+                                    cd.target_name = Some(mon.display_name.clone());
+                                }
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+
+            // Projection mode (Move vs Mirror)
+            ui.horizontal(|ui| {
+                ui.label("Main Window Mode:");
+                egui::ComboBox::from_id_salt("companion_projection_mode")
+                    .selected_text(cd.mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            CompanionProjectionMode::Move,
+                            CompanionProjectionMode::Mirror,
+                        ] {
+                            if ui
+                                .selectable_value(&mut cd.mode, mode, mode.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+
+            // Independent UI scale slider for 5" 1080p legibility
+            ui.horizontal(|ui| {
+                ui.label("UI Scale:");
+                if ui
+                    .add(
+                        egui::Slider::new(&mut cd.ui_scale, 1.0..=3.0)
+                            .step_by(0.05)
+                            .suffix("x"),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.add_space(4.0);
+
+            if ui
+                .checkbox(&mut cd.auto_connect, "Auto-project last pane on plug-in")
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(&mut cd.show_header, "Show header bar on companion display")
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(6.0);
+
+            // Quick project / return controls
+            ui.horizontal(|ui| {
+                let active_label = companion
+                    .projected_pane
+                    .filter(|_| companion.is_window_open())
+                    .map(|p| p.display_name())
+                    .unwrap_or("None");
+                ui.label("Projected Pane:");
+                egui::ComboBox::from_id_salt("companion_projected_pane")
+                    .selected_text(active_label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(!companion.is_window_open(), "None (Off)")
+                            .clicked()
+                        {
+                            companion.request_close();
+                            cd.projected_pane = None;
+                            changed = true;
+                        }
+                        for &pane in crate::dock::DockPane::PROJECTABLE {
+                            let selected = companion.is_window_open()
+                                && companion.projected_pane == Some(pane);
+                            if ui
+                                .add_enabled(
+                                    companion.has_target_display(),
+                                    egui::Button::selectable(selected, pane.display_name()),
+                                )
+                                .clicked()
+                            {
+                                companion.request_project(pane);
+                                cd.projected_pane = Some(pane);
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+        } else {
+            ui.label(
+                egui::RichText::new("Companion display plugin not active.")
+                    .size(11.0)
+                    .color(egui::Color32::GRAY),
+            );
+        }
+
+        if changed {
+            save_config(app_config);
+        }
+    });
+
     ui.add_space(16.0);
 
     // Error message
@@ -981,6 +1253,7 @@ pub fn render_settings_pane_content(
                 Ok(mut new_config) => {
                     new_config.agent = app_config.agent.clone();
                     new_config.bookmarks = app_config.bookmarks.clone();
+                    new_config.companion_display = app_config.companion_display.clone();
                     new_config.appearance.theme = app_theme.name().to_string();
                     save_config(&new_config);
                     *app_config = new_config;

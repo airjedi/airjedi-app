@@ -17,6 +17,7 @@ mod bookmarks;
 mod brp;
 mod build_info;
 mod camera;
+mod companion_display;
 mod config;
 mod coverage;
 mod data;
@@ -269,6 +270,7 @@ fn main() {
         terrain::TerrainPlugin,
         input::InputPlugin,
         camera::CameraPlugin,
+        companion_display::CompanionDisplayPlugin,
         location::LocationPlugin,
     ))
     .add_systems(
@@ -333,7 +335,10 @@ impl ZoomDebugLogger {
 
 /// Show the window after a few frames so the GPU clear color is active before
 /// the window becomes visible, avoiding the macOS Metal magenta flash.
-fn show_window_after_init(mut windows: Query<&mut Window>, mut frame: Local<u32>) {
+fn show_window_after_init(
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+    mut frame: Local<u32>,
+) {
     *frame += 1;
     if *frame == 3 {
         if let Ok(mut window) = windows.single_mut() {
@@ -348,7 +353,7 @@ fn show_window_after_init(mut windows: Query<&mut Window>, mut frame: Local<u32>
 fn heartbeat_diagnostic(
     time: Res<Time>,
     mut last_wall: Local<Option<std::time::Instant>>,
-    windows: Query<&Window>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     tile_query: Query<(), With<MapTile>>,
 ) {
     // Use wall clock for interval tracking (immune to Bevy virtual time capping)
