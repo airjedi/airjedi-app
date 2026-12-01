@@ -48,20 +48,24 @@ pub const DEFAULT_PORT: u16 = 5599;
 
 /// netcode protocol id. Server and client must agree; bump this if the
 /// replicated component set changes shape in a wire-incompatible way.
-pub const PROTOCOL_ID: u64 = 0xA17E_D100_0003;
+pub const PROTOCOL_ID: u64 = 0xA17E_D100_0004;
 
 /// Register the display components that replicate agent -> client, in a fixed
 /// order. Both the agent (server) and the thin client MUST call this - identical
 /// registration order is what lets `bevy_replicon` line the component sets up.
 ///
-/// The bounded `DisplayTrail` preview replicates with the current display state.
-/// Full selected-track history uses the bounded chunk/live-operation protocol
-/// registered below.
+/// The bounded `DisplayTrail` preview replicates once on initial entity sync
+/// over the reliable `Updates` channel so late-joining clients immediately get
+/// the visible trail without sending large multi-fragment trail snapshots over
+/// the unreliable `Mutations` channel (which would exceed renet's per-tick send
+/// budget and starve live `DisplayTrack` updates). Ongoing history updates use
+/// live `DisplayTrack` deltas and the bounded reliable `HistoryServerMessage`
+/// protocol registered below.
 pub fn register_replicated(app: &mut App) {
     app.replicate::<DisplayTrack>();
     app.replicate::<DisplayEstimate>();
     app.replicate::<SensorContributions>();
-    app.replicate::<DisplayTrail>();
+    app.replicate_once::<DisplayTrail>();
     register_history_messages(app);
 }
 

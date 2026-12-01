@@ -1,5 +1,6 @@
 use airjedi_core::{
-    AltitudeReference, DisplayHistorySample, DisplayProvenance, DisplayTrail, HistoryBreakReason,
+    AltitudeReference, DisplayHistorySample, DisplayProvenance, DisplayTrack, DisplayTrail,
+    HistoryBreakReason, TrackStatus,
 };
 use bevy::prelude::*;
 use chrono::{DateTime, Utc};
@@ -230,6 +231,52 @@ impl TrailHistory {
             self.points
                 .push_back(TrailPoint::from_history_sample(sample, server_time, now));
         }
+    }
+
+    /// Append a live sample derived from a replicated `DisplayTrack` update.
+    /// Throttled to the 2-second sampling cadence so non-selected thin-client
+    /// trails keep extending after the initial `DisplayTrail` preview arrives.
+    pub fn append_from_display_track(
+        &mut self,
+        track: &DisplayTrack,
+        clock: &SessionClock,
+        max_age_seconds: u64,
+    ) {
+        const LIVE_SAMPLE_CADENCE_MS: i64 = 2_000;
+
+        let segment_id = if let Some(prev) = self.points.back() {
+            if let Some(prev_utc) = prev.timestamp_utc {
+                let delta_ms = (track.last_seen - prev_utc).num_milliseconds();
+                if delta_ms < LIVE_SAMPLE_CADENCE_MS {
+                    return;
+                }
+                if (track.last_seen - prev_utc).num_seconds() > TRAIL_DISCONTINUITY_SECS {
+                    prev.segment_id.saturating_add(1)
+                } else {
+                    prev.segment_id
+                }
+            } else {
+                prev.segment_id
+            }
+        } else {
+            0
+        };
+
+        self.points.push_back(TrailPoint {
+            lat: track.latitude,
+            lon: track.longitude,
+            altitude: track.altitude_ft,
+            ground_speed_kts: track.velocity_kts,
+            altitude_reference: track.altitude_reference,
+            timestamp: clock.now_secs(),
+            estimated: track.predicting || track.status == TrackStatus::Coasting,
+            timestamp_utc: Some(track.last_seen),
+            sample_sequence: None,
+            segment_id,
+            break_reason: None,
+            provenance: track.provenance.clone(),
+        });
+        self.prune(max_age_seconds, clock);
     }
 
     /// Remove points older than max_age

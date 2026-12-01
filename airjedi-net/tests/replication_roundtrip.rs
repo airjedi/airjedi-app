@@ -22,6 +22,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 // A distinct port so the test never collides with a running agent (DEFAULT_PORT).
 const TEST_PORT: u16 = 5601;
 const UPDATE_TEST_PORT: u16 = 5602;
+const MATURE_TRAIL_TEST_PORT: u16 = 5604;
 
 #[derive(Resource)]
 struct TestPort(u16);
@@ -296,5 +297,147 @@ fn display_track_updates_replicate_after_initial_spawn() {
             .iter()
             .any(|lat| (*lat - 40.25).abs() < 1e-9),
         "replicon-applied component updates should satisfy Changed<DisplayTrack> on the client"
+    );
+}
+
+#[test]
+fn mature_trail_updates_do_not_starve_live_track_updates_and_late_joiners_get_latest_trail() {
+    use airjedi_core::{
+        DisplayProvenance, DisplayValueSource, FieldFreshness, FieldProvenance, RawOverride,
+    };
+
+    let mut server = base_app();
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, MATURE_TRAIL_TEST_PORT));
+    let (network, transport) = create_server(
+        server.world().resource::<RepliconChannels>(),
+        addr.port(),
+        addr,
+    )
+    .expect("server transport should start");
+    server.insert_resource(network).insert_resource(transport);
+    server.finish();
+    server.cleanup();
+
+    let mut track = sample_track();
+    let mut trail = sample_trail();
+    trail.track_id = track.track_id.clone();
+    trail.samples = (0..150)
+        .map(|i| {
+            let mut s = trail.samples[0].clone();
+            s.sample_sequence = i as u64;
+            s.state_time = track.last_seen - ChronoDuration::seconds(2 * (150 - i) as i64);
+            let field = FieldProvenance {
+                source: DisplayValueSource::RawObservation,
+                freshness: FieldFreshness::Fresh,
+                raw_override: RawOverride::Applied,
+                observation_time: Some(s.state_time),
+                receipt_time: Some(s.state_time),
+                sensor_id: Some("adsb:live".to_string()),
+                ..FieldProvenance::unknown()
+            };
+            s.provenance = DisplayProvenance {
+                position: field.clone(),
+                altitude: field.clone(),
+                ground_speed: field.clone(),
+                heading: field.clone(),
+                vertical_rate: field,
+                ..DisplayProvenance::default()
+            };
+            s
+        })
+        .collect();
+    trail.coverage.retained_sample_count = 150;
+    let server_entity = server
+        .world_mut()
+        .spawn((Replicated, track.clone(), trail.clone()))
+        .id();
+
+    let mut first_client = base_app();
+    let (c1, t1) =
+        create_client(first_client.world().resource::<RepliconChannels>(), addr).unwrap();
+    first_client.insert_resource(c1).insert_resource(t1);
+    first_client.finish();
+    first_client.cleanup();
+
+    // Wait for initial mature track + 150-sample trail on first client.
+    let mut initial_arrived = false;
+    for _ in 0..400 {
+        server.update();
+        first_client.update();
+        std::thread::sleep(Duration::from_millis(8));
+        if first_client
+            .world_mut()
+            .query::<&DisplayTrail>()
+            .iter(first_client.world())
+            .any(|t| t.track_id == track.track_id && t.samples.len() == 150)
+        {
+            initial_arrived = true;
+            break;
+        }
+    }
+    assert!(initial_arrived, "initial mature trail must arrive on connect");
+
+    // Mutate both DisplayTrack and DisplayTrail on the server entity.
+    track.latitude = 41.5;
+    track.last_seen += ChronoDuration::seconds(2);
+    trail.history_revision += 1;
+    trail.server_time = track.last_seen;
+    server
+        .world_mut()
+        .entity_mut(server_entity)
+        .insert((track.clone(), trail.clone()));
+
+    let mut track_updated = false;
+    for _ in 0..250 {
+        server.update();
+        first_client.update();
+        std::thread::sleep(Duration::from_millis(8));
+        if first_client
+            .world_mut()
+            .query::<&DisplayTrack>()
+            .iter(first_client.world())
+            .any(|dt| dt.track_id == track.track_id && (dt.latitude - 41.5).abs() < 1e-9)
+        {
+            track_updated = true;
+            break;
+        }
+    }
+    assert!(
+        track_updated,
+        "live DisplayTrack updates must still arrive after mature DisplayTrail mutations"
+    );
+
+    // A second late-joining client connecting after the update must still
+    // receive the latest DisplayTrail revision from the server.
+    let mut second_client = base_app();
+    let (c2, t2) =
+        create_client(second_client.world().resource::<RepliconChannels>(), addr).unwrap();
+    second_client.insert_resource(c2).insert_resource(t2);
+    second_client.finish();
+    second_client.cleanup();
+
+    let mut late_joiner_got_latest_trail = false;
+    for _ in 0..400 {
+        server.update();
+        first_client.update();
+        second_client.update();
+        std::thread::sleep(Duration::from_millis(8));
+        if second_client
+            .world_mut()
+            .query::<&DisplayTrail>()
+            .iter(second_client.world())
+            .any(|t| {
+                t.track_id == track.track_id
+                    && t.history_revision == trail.history_revision
+                    && t.samples.len() == 150
+            })
+        {
+            late_joiner_got_latest_trail = true;
+            break;
+        }
+    }
+    assert!(
+        late_joiner_got_latest_trail,
+        "late-joining clients must receive the latest DisplayTrail revision"
     );
 }

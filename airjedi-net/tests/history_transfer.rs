@@ -536,6 +536,19 @@ fn completed_background_requests_are_released_for_fair_cache_fill() {
         .prepare_request(&track, HistoryRequestPriority::Background)
         .request
         .is_none());
+
+    // Selecting the track later must still open a live Selected subscription so
+    // it catches up on any samples recorded after the background fill finished.
+    let selected = store
+        .prepare_request(&track, HistoryRequestPriority::Selected)
+        .request
+        .expect("selected request after completed background fill");
+    assert_eq!(selected.priority, HistoryRequestPriority::Selected);
+    // Once subscribed as Selected, subsequent frames do not re-request.
+    assert!(store
+        .prepare_request(&track, HistoryRequestPriority::Selected)
+        .request
+        .is_none());
 }
 
 #[test]

@@ -128,9 +128,11 @@ pub fn sync_replicated_tracks(
     }
 }
 
-/// Refresh only the bounded preview when the recorder advances. Current display
-/// projection remains on the tracker-change path above; history must not depend
-/// on clients, interpolation, or a track changing on this particular frame.
+/// Refresh the bounded preview on server entities when the recorder advances so
+/// newly connecting late-joining clients receive an up-to-date initial trail.
+/// `DisplayTrail` is registered with `replicate_once`, so these server-side
+/// updates never serialize onto the unreliable `Mutations` channel for already-
+/// connected clients.
 pub fn sync_replicated_history(
     mut commands: Commands,
     history: Res<HistoryRecorder>,
@@ -138,16 +140,24 @@ pub fn sync_replicated_history(
     map: Res<TrackEntityMap>,
     tracks: Query<&Track>,
     existing: Query<&DisplayTrail>,
+    mut last_revision: Local<Option<u64>>,
 ) {
+    let current_revision = history.history_revision();
+    if *last_revision == Some(current_revision) {
+        return;
+    }
+    *last_revision = Some(current_revision);
+
     let live: HashSet<TrackId> = tracks.iter().map(|track| track.id.clone()).collect();
     for (track_id, entity) in &map.0 {
         if !live.contains(track_id) {
             continue;
         }
         let preview = history.preview(track_id, fusion_clock.now_utc());
-        if existing.get(*entity).map_or(true, |current| {
-            current.history_revision != preview.history_revision
-        }) {
+        let changed = existing.get(*entity).map_or(true, |current| {
+            current.samples != preview.samples || current.coverage != preview.coverage
+        });
+        if changed {
             commands.entity(*entity).insert(preview);
         }
     }

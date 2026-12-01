@@ -479,7 +479,10 @@ fn hydrate_new_tracks(
     }
 }
 
-fn ingest_history_previews(previews: Query<&DisplayTrail>, mut store: ResMut<ClientHistoryStore>) {
+fn ingest_history_previews(
+    previews: Query<&DisplayTrail, Changed<DisplayTrail>>,
+    mut store: ResMut<ClientHistoryStore>,
+) {
     for preview in &previews {
         store.install_preview(preview);
     }
@@ -654,56 +657,78 @@ fn materialize_client_history(
 ) {
     for (entity, track, preview, mut trail, marker) in &mut visuals {
         let selected = list_state.selected_icao.as_ref() == Some(&track.icao);
-        let full_history = selected
+        // Only switch the visual trail to ClientHistoryStore once the active
+        // Selected request has completed its fresh server snapshot. Swapping
+        // while `Loading` (or on a stale background snapshot) would overwrite
+        // live DisplayTrack points appended since connect.
+        let full_history = (selected && store.has_completed_selected_stream(&track.track_id))
             .then(|| store.track(&track.track_id))
-            .flatten()
-            .filter(|history| !matches!(history.loading, HistoryLoadingState::Preview));
-
-        let (session_id, revision, full) = full_history.map_or(
-            (preview.session_id, preview.history_revision, false),
-            |history| (history.session_id, history.history_revision, true),
-        );
-        let sample_count =
-            full_history.map_or(preview.samples.len(), |history| history.samples.len());
-        let unchanged = marker.is_some_and(|marker| {
-            marker.session_id == Some(session_id)
-                && marker.revision == revision
-                && marker.full == full
-                && marker.sample_count == sample_count
-        });
-        if unchanged {
-            continue;
-        }
+            .flatten();
 
         if let Some(history) = full_history {
+            let unchanged = marker.is_some_and(|marker| {
+                marker.session_id == Some(history.session_id)
+                    && marker.revision == history.history_revision
+                    && marker.full
+                    && marker.sample_count == history.samples.len()
+            });
+            if unchanged {
+                continue;
+            }
             trail.replace_from_samples(&history.samples, history.server_time, &clock);
+            commands.entity(entity).insert(HistoryMaterialized {
+                session_id: Some(history.session_id),
+                revision: history.history_revision,
+                full: true,
+                sample_count: history.samples.len(),
+            });
         } else {
+            // `DisplayTrail` is replicated once on initial sync. Once materialized
+            // for this session (whether as preview or after a selected full-history
+            // load), do not revert the trail back to the initial snapshot when a
+            // track is deselected; live `DisplayTrack` updates keep it moving.
+            let already_materialized = marker.is_some_and(|marker| {
+                marker.session_id == Some(preview.session_id)
+                    && (marker.full
+                        || (marker.revision == preview.history_revision
+                            && marker.sample_count == preview.samples.len()))
+            });
+            if already_materialized {
+                continue;
+            }
             trail.replace_from_display(preview, &clock);
+            commands.entity(entity).insert(HistoryMaterialized {
+                session_id: Some(preview.session_id),
+                revision: preview.history_revision,
+                full: false,
+                sample_count: preview.samples.len(),
+            });
         }
-        commands.entity(entity).insert(HistoryMaterialized {
-            session_id: Some(session_id),
-            revision,
-            full,
-            sample_count,
-        });
     }
 }
 
 /// Push each replicated `DisplayTrack` change into its `Aircraft` view and
 /// refresh the interpolation baseline (mirrors the fat-mode render bridge).
+/// For tracks not actively streaming authoritative `Selected` history
+/// operations, also extend `TrailHistory` at the 2-second sampling cadence.
 fn update_hydrated_tracks(
     mut query: Query<
         (
             &DisplayTrack,
             &mut Aircraft,
             Option<&mut InterpolationState>,
+            Option<&mut TrailHistory>,
+            Option<&HistoryMaterialized>,
         ),
         Changed<DisplayTrack>,
     >,
+    store: Res<ClientHistoryStore>,
+    clock: Res<SessionClock>,
+    trail_config: Res<TrailConfig>,
     time: Res<Time<Real>>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (dt, mut aircraft, interp) in &mut query {
+    for (dt, mut aircraft, interp, trail, materialized) in &mut query {
         let position_changed = (dt.latitude - aircraft.latitude).abs() > f64::EPSILON
             || (dt.longitude - aircraft.longitude).abs() > f64::EPSILON;
 
@@ -738,6 +763,13 @@ fn update_hydrated_tracks(
                     dt.is_on_ground,
                     now,
                 );
+            }
+        }
+
+        let has_selected_stream = store.has_completed_selected_stream(&dt.track_id);
+        if !has_selected_stream && materialized.is_some_and(|m| m.session_id.is_some()) {
+            if let Some(mut trail) = trail {
+                trail.append_from_display_track(dt, &clock, trail_config.max_age_seconds);
             }
         }
     }
@@ -1025,5 +1057,148 @@ mod tests {
         assert_eq!(app_config.trails.renderer_3d, TrailRenderer::Gizmo);
         assert_eq!(trail_config.renderer_2d, TrailRenderer::Gizmo);
         assert_eq!(trail_config.renderer_3d, TrailRenderer::Gizmo);
+    }
+
+    #[test]
+    fn live_display_track_updates_extend_unselected_trail_without_reverting() {
+        let track_id = TrackId::new();
+        let session_id = HistorySessionId::nil();
+        let t0 = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let dt = DisplayTrack {
+            track_id: track_id.clone(),
+            icao: "A1B2C3".to_string(),
+            callsign: Some("TEST01".to_string()),
+            latitude: 37.0,
+            longitude: -97.0,
+            altitude_ft: Some(30_000),
+            position_freshness: None,
+            altitude_freshness: None,
+            velocity_freshness: None,
+            altitude_reference: AltitudeReference::Barometric,
+            heading: Some(90.0),
+            heading_reference: HeadingReference::GroundTrack,
+            velocity_kts: Some(400.0),
+            airspeed_kts: None,
+            vertical_rate: Some(0),
+            vertical_rate_reference: VerticalRateReference::FeetPerMinute,
+            roll_angle: None,
+            track_angle_rate: None,
+            squawk: Some("1200".to_string()),
+            is_on_ground: Some(false),
+            alert: Some(false),
+            emergency: Some(false),
+            spi: Some(false),
+            last_seen: t0,
+            status: TrackStatus::Confirmed,
+            position_source: None,
+            h_uncertainty_m: None,
+            predicting: false,
+            filter_type: "IMM".to_string(),
+            mode_probabilities: None,
+            dominant_mode: None,
+            observation_count: 1,
+            provenance: DisplayProvenance::default(),
+        };
+        let preview = DisplayTrail {
+            session_id,
+            track_id: track_id.clone(),
+            server_time: t0,
+            history_revision: 1,
+            coverage: HistoryCoverage::default(),
+            samples: vec![DisplayHistorySample {
+                sample_sequence: 1,
+                state_time: t0,
+                latitude: 37.0,
+                longitude: -97.0,
+                altitude_ft: Some(30_000),
+                altitude_reference: AltitudeReference::Barometric,
+                ground_speed_kts: Some(400.0),
+                heading: Some(90.0),
+                heading_reference: HeadingReference::GroundTrack,
+                vertical_rate: Some(0),
+                vertical_rate_reference: VerticalRateReference::FeetPerMinute,
+                position_source: None,
+                status: TrackStatus::Confirmed,
+                estimated: false,
+                provenance: DisplayProvenance::default(),
+                segment_id: 0,
+                break_reason: None,
+            }],
+            preview_window: chrono::Duration::minutes(5),
+            preview_truncated: false,
+            sample_sequence_start: Some(1),
+            sample_sequence_end: Some(1),
+        };
+
+        let mut app = App::new();
+        app.init_resource::<AircraftListState>()
+            .init_resource::<ClientHistoryStore>()
+            .init_resource::<SessionClock>()
+            .init_resource::<TrailConfig>()
+            .insert_resource(Time::<Real>::default())
+            .add_systems(
+                Update,
+                (update_hydrated_tracks, materialize_client_history).chain(),
+            );
+
+        let entity = app
+            .world_mut()
+            .spawn((
+                dt.clone(),
+                preview,
+                aircraft_from_display(&dt),
+                TrailHistory::default(),
+                HistoryMaterialized::default(),
+            ))
+            .id();
+
+        // Frame 1 materializes the initial DisplayTrail preview.
+        app.update();
+        assert_eq!(app.world().get::<TrailHistory>(entity).unwrap().points.len(), 1);
+
+        // Frame 2 receives a live DisplayTrack update 3 seconds later.
+        {
+            let mut track = app.world_mut().get_mut::<DisplayTrack>(entity).unwrap();
+            track.latitude = 37.05;
+            track.last_seen = t0 + chrono::Duration::seconds(3);
+        }
+        app.update();
+
+        let trail = app.world().get::<TrailHistory>(entity).unwrap();
+        assert_eq!(
+            trail.points.len(),
+            2,
+            "live DisplayTrack update must extend TrailHistory for non-selected tracks"
+        );
+        assert!((trail.points.back().unwrap().lat - 37.05).abs() < 1e-9);
+
+        // Frame 3: running materialize_client_history again must not revert the
+        // live-extended trail back to the 1-sample initial preview.
+        app.update();
+        assert_eq!(app.world().get::<TrailHistory>(entity).unwrap().points.len(), 2);
+
+        // Frame 4: user clicks/selects the aircraft, triggering a Selected
+        // history request (loading = Loading, not yet complete). The live point
+        // appended since connect must NOT disappear while waiting for the
+        // server snapshot.
+        {
+            let preview = app.world().get::<DisplayTrail>(entity).unwrap().clone();
+            let mut store = app.world_mut().resource_mut::<ClientHistoryStore>();
+            store.install_preview(&preview);
+            let plan = store.prepare_request(&track_id, HistoryRequestPriority::Selected);
+            assert!(plan.request.is_some());
+        }
+        app.world_mut()
+            .resource_mut::<AircraftListState>()
+            .selected_icao = Some("A1B2C3".to_string());
+        app.update();
+
+        let trail = app.world().get::<TrailHistory>(entity).unwrap();
+        assert_eq!(
+            trail.points.len(),
+            2,
+            "selecting an aircraft must not wipe live trail points while snapshot is Loading"
+        );
+        assert!((trail.points.back().unwrap().lat - 37.05).abs() < 1e-9);
     }
 }

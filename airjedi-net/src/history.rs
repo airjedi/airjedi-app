@@ -321,6 +321,15 @@ impl ClientHistoryStore {
             .map(|active| active.request.priority)
     }
 
+    /// True once the active `Selected` request has finished its initial snapshot
+    /// and is receiving live authoritative operations.
+    #[must_use]
+    pub fn has_completed_selected_stream(&self, track_id: &TrackId) -> bool {
+        self.active.get(track_id).is_some_and(|active| {
+            active.completed && active.request.priority == HistoryRequestPriority::Selected
+        })
+    }
+
     #[must_use]
     pub fn diagnostics(&self) -> ClientHistoryDiagnostics {
         let (received_chunks, total_chunks) = self
@@ -431,10 +440,16 @@ impl ClientHistoryStore {
             return HistoryRequestPlan::default();
         }
 
-        // A completed transfer is already the authoritative full-history
-        // cache for this session. Preview updates merge into it, so starting a
-        // new request every frame would waste bandwidth and defeat cache reuse.
-        if history_loading == HistoryLoadingState::Complete {
+        // A completed background fill is already cached for this session, so do
+        // not re-request it in the background. A Selected request still opens a
+        // live subscription if none is active so the selected track receives
+        // authoritative updates and corrections after its initial fill.
+        if history_loading == HistoryLoadingState::Complete
+            && (priority == HistoryRequestPriority::Background
+                || self.active.get(track_id).is_some_and(|active| {
+                    active.request.priority == HistoryRequestPriority::Selected
+                }))
+        {
             return HistoryRequestPlan::default();
         }
 
