@@ -1,7 +1,9 @@
+mod aesthetix;
+
+use aesthetix::Aesthetix;
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
 use catppuccin::FlavorName;
-use egui_aesthetix::Aesthetix;
 
 /// Returns the egui FontFamily used for Phosphor icon glyphs.
 pub fn icon_font_family() -> egui::FontFamily {
@@ -580,24 +582,24 @@ impl ThemeRegistry {
         reg.register("Catppuccin Frappe", catppuccin_frappe);
         reg.register("Catppuccin Latte", catppuccin_latte);
 
-        // egui-aesthetix built-in themes
+        // Built-in aesthetix themes
         reg.register("Standard Dark", || {
-            AppTheme::new("Standard Dark", egui_aesthetix::themes::StandardDark)
+            AppTheme::new("Standard Dark", aesthetix::themes::StandardDark)
         });
         reg.register("Standard Light", || {
-            AppTheme::new("Standard Light", egui_aesthetix::themes::StandardLight)
+            AppTheme::new("Standard Light", aesthetix::themes::StandardLight)
         });
         reg.register("Carl Dark", || {
-            AppTheme::new("Carl Dark", egui_aesthetix::themes::CarlDark)
+            AppTheme::new("Carl Dark", aesthetix::themes::CarlDark)
         });
         reg.register("Nord Dark", || {
-            AppTheme::new("Nord Dark", egui_aesthetix::themes::NordDark)
+            AppTheme::new("Nord Dark", aesthetix::themes::NordDark)
         });
         reg.register("Nord Light", || {
-            AppTheme::new("Nord Light", egui_aesthetix::themes::NordLight)
+            AppTheme::new("Nord Light", aesthetix::themes::NordLight)
         });
         reg.register("Tokyo Night Storm", || {
-            AppTheme::new("Tokyo Night Storm", egui_aesthetix::themes::TokyoNightStorm)
+            AppTheme::new("Tokyo Night Storm", aesthetix::themes::TokyoNightStorm)
         });
 
         reg
@@ -627,16 +629,44 @@ impl Default for ThemeRegistry {
 
 // ── egui theme application system ───────────────────────────────────
 
+/// Tracks the remaining viewport rect for top-level egui panels across
+/// `EguiPrimaryContextPass` systems (egui 0.36 moved panel layout from
+/// `egui::Context` to a parent `egui::Ui`).
+#[derive(Resource, Default)]
+pub struct EguiPanelViewport(pub Option<egui::Rect>);
+
+impl EguiPanelViewport {
+    pub fn reset(&mut self, ctx: &egui::Context) {
+        self.0 = Some(ctx.viewport_rect());
+    }
+
+    pub fn with_ui<R>(&mut self, ctx: &egui::Context, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let rect = self.0.unwrap_or_else(|| ctx.viewport_rect());
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::new("viewport"),
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::background())
+                .max_rect(rect),
+        );
+        let result = f(&mut ui);
+        self.0 = Some(ui.available_rect_before_wrap());
+        result
+    }
+}
+
 /// System that applies the active theme's egui Style whenever `AppTheme` changes.
-/// Also loads the Phosphor icon font on first run.
+/// Also loads the Phosphor icon font on first run and resets `EguiPanelViewport`.
 pub fn apply_egui_theme(
     theme: Res<AppTheme>,
     mut contexts: EguiContexts,
+    mut panel_viewport: ResMut<EguiPanelViewport>,
     mut fonts_loaded: Local<bool>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    panel_viewport.reset(ctx);
     if !*fonts_loaded {
         let mut fonts = egui::FontDefinitions::default();
 
@@ -671,7 +701,6 @@ pub fn apply_egui_theme(
         let mut style = theme.egui_style();
         // Remove default margins so panels sit flush against each other
         style.spacing.window_margin = egui::Margin::ZERO;
-        style.visuals.clip_rect_margin = 0.0;
-        ctx.set_style(style);
+        ctx.set_global_style(style);
     }
 }

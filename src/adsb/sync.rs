@@ -56,12 +56,12 @@ pub fn setup_aircraft_models(mut commands: Commands, asset_server: Res<AssetServ
     use bevy::asset::RenderAssetUsages;
     use bevy::gltf::GltfLoaderSettings;
 
-    let default_model = asset_server.load_with_settings(
-        "airplane.glb#Scene0",
-        |settings: &mut GltfLoaderSettings| {
+    let default_model = asset_server
+        .load_builder()
+        .with_settings(|settings: &mut GltfLoaderSettings| {
             settings.load_meshes = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-        },
-    );
+        })
+        .load("airplane.glb#Scene0");
     let b737_model: Handle<WorldAsset> = asset_server.load("models/b737/78349.obj");
 
     let mut type_models = HashMap::new();

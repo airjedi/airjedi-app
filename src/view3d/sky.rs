@@ -127,16 +127,35 @@ pub fn compute_sun_position_at(
     longitude: f64,
     datetime: &chrono::DateTime<chrono::FixedOffset>,
 ) -> (f32, f32) {
-    use solar_positioning::{spa, time::DeltaT, RefractionCorrection};
+    use chrono::{Datelike, Timelike};
+    use solar_positioning::{
+        delta_t, time::JulianDate, Location, RefractionCorrection, SolarPositions,
+    };
 
-    let delta_t = DeltaT::estimate_from_date_like(*datetime).unwrap_or(69.184);
+    let utc = datetime.naive_utc();
+    let decimal_year = f64::from(utc.year()) + (f64::from(utc.ordinal() - 1) / 365.25);
+    let dt = delta_t::estimate(decimal_year).unwrap_or(69.184);
+    let second = f64::from(utc.second()) + f64::from(utc.nanosecond()) / 1_000_000_000.0;
+    let Ok(jd) = JulianDate::from_utc(
+        utc.year(),
+        utc.month(),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        second,
+        dt,
+    ) else {
+        return (45.0, 180.0);
+    };
 
-    match spa::solar_position(
-        *datetime,
+    let location = Location {
         latitude,
         longitude,
+    };
+    match SolarPositions::new().at_from_julian(
+        jd,
+        location,
         0.0,
-        delta_t,
         Some(RefractionCorrection::standard()),
     ) {
         Ok(position) => {

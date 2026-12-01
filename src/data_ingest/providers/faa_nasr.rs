@@ -197,7 +197,7 @@ fn extract_inner_csv_zip(
 ) -> Option<Vec<u8>> {
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).ok()?;
-        let name = file.name().to_string();
+        let name = file.name().ok()?.into_owned();
         if name.starts_with("CSV_Data/") && name.ends_with(".zip") && !name.contains("CHG") {
             let mut buf = Vec::new();
             file.read_to_end(&mut buf).ok()?;

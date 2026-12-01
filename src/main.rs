@@ -230,6 +230,7 @@ fn main() {
             std::time::Duration::from_secs_f64(1.0 / 10.0),
         ),
     })
+    .init_resource::<theme::EguiPanelViewport>()
     .init_resource::<HelpOverlayState>()
     .init_resource::<ui_panels::UiPanelManager>()
     .init_resource::<tools_window::ToolsWindowState>()

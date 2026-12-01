@@ -449,16 +449,18 @@ impl Rs1090Decoder {
         let mut msgs = Vec::new();
 
         if let Some(bds20) = bds.bds20() {
-            let callsign = bds20.callsign.trim().to_string();
-            if !callsign.is_empty() {
-                msgs.push(AircraftMessage {
-                    icao,
-                    signal_level,
-                    payload: MessagePayload::Identification {
-                        callsign,
-                        category: None,
-                    },
-                });
+            if let Some(raw_callsign) = bds20.callsign.as_deref() {
+                let callsign = raw_callsign.trim().to_string();
+                if !callsign.is_empty() {
+                    msgs.push(AircraftMessage {
+                        icao,
+                        signal_level,
+                        payload: MessagePayload::Identification {
+                            callsign,
+                            category: None,
+                        },
+                    });
+                }
             }
         }
 

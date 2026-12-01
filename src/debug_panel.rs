@@ -398,10 +398,10 @@ mod tests {
         debug.message_rate = 12.5;
         debug.positions_rejected = 3;
 
-        let harness = Harness::new_state(
-            |ctx, state: &mut DebugPanelState| {
+        let harness = Harness::new_ui_state(
+            |ui, state: &mut DebugPanelState| {
                 render_debug_panel_ui(
-                    ctx,
+                    ui.ctx(),
                     state,
                     None,
                     None,
@@ -435,10 +435,10 @@ mod tests {
             .log_messages
             .push_back("Test log entry two".to_string());
 
-        let harness = Harness::new_state(
-            |ctx, state: &mut DebugPanelState| {
+        let harness = Harness::new_ui_state(
+            |ui, state: &mut DebugPanelState| {
                 render_debug_panel_ui(
-                    ctx,
+                    ui.ctx(),
                     state,
                     None,
                     None,
@@ -469,10 +469,10 @@ mod tests {
         let ms = map_state;
         let zs = zoom_state;
 
-        let harness = Harness::new_state(
-            move |ctx, state: &mut DebugPanelState| {
+        let harness = Harness::new_ui_state(
+            move |ui, state: &mut DebugPanelState| {
                 render_debug_panel_ui(
-                    ctx,
+                    ui.ctx(),
                     state,
                     Some(&ms),
                     Some(&zs),

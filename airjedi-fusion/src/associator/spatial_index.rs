@@ -1,10 +1,10 @@
 use crate::prelude_imports::*;
 use crate::types::TrackId;
-use kiddo::float::kdtree::KdTree;
+use kiddo::{Eytzinger, KdTree, SquaredEuclidean, VecOfArrays};
 use std::collections::HashMap;
 use std::time::Instant;
 
-type Tree = KdTree<f64, u64, 2, 1024, u32>;
+type Tree = KdTree<f64, u64, Eytzinger, VecOfArrays<f64, u64, 2, 1024>, 2, 1024>;
 
 #[derive(Debug, Resource)]
 pub struct SpatialIndex {
@@ -33,7 +33,7 @@ impl SpatialIndex {
     #[must_use]
     pub fn new(search_radius_deg: f64) -> Self {
         Self {
-            tree: Tree::new(),
+            tree: Tree::default(),
             track_to_item: HashMap::new(),
             item_to_track: HashMap::new(),
             positions: HashMap::new(),
@@ -67,7 +67,9 @@ impl SpatialIndex {
         self.next_item += 1;
 
         let point = [lat_deg, lon_deg];
-        self.tree.add(&point, item_id);
+        if self.tree.add(&point, item_id).is_err() {
+            return;
+        }
         self.track_to_item.insert(track_id.clone(), item_id);
         self.item_to_track.insert(item_id, track_id.clone());
         self.positions.insert(item_id, point);
@@ -87,7 +89,10 @@ impl SpatialIndex {
         let radius_sq = self.search_radius_deg * self.search_radius_deg;
 
         self.tree
-            .within_unsorted::<kiddo::SquaredEuclidean>(&query, radius_sq)
+            .query(&query)
+            .within::<SquaredEuclidean<f64>>(radius_sq)
+            .unsorted()
+            .execute()
             .iter()
             .filter_map(|entry| self.item_to_track.get(&entry.item).cloned())
             .collect()
@@ -107,7 +112,7 @@ impl SpatialIndex {
     }
 
     pub fn rebuild(&mut self) {
-        let mut new_tree = Tree::new();
+        let mut new_tree = Tree::default();
         let mut new_item_to_track = HashMap::new();
         let mut new_track_to_item = HashMap::new();
         let mut new_positions = HashMap::new();
@@ -115,11 +120,12 @@ impl SpatialIndex {
 
         for (track_id, &old_item) in &self.track_to_item {
             if let Some(&pos) = self.positions.get(&old_item) {
-                new_tree.add(&pos, next);
-                new_track_to_item.insert(track_id.clone(), next);
-                new_item_to_track.insert(next, track_id.clone());
-                new_positions.insert(next, pos);
-                next += 1;
+                if new_tree.add(&pos, next).is_ok() {
+                    new_track_to_item.insert(track_id.clone(), next);
+                    new_item_to_track.insert(next, track_id.clone());
+                    new_positions.insert(next, pos);
+                    next += 1;
+                }
             }
         }
 

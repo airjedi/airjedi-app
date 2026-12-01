@@ -18,6 +18,7 @@ const TOOLBAR_WIDTH: f32 = 44.0;
 /// Render the left-side icon toolbar as a narrow egui SidePanel.
 pub fn render_toolbar(
     mut contexts: EguiContexts,
+    mut panel_viewport: ResMut<crate::theme::EguiPanelViewport>,
     mut panels: ResMut<UiPanelManager>,
     map_state: Res<MapState>,
     mut download_events: MessageWriter<DownloadTilesRequest>,
@@ -35,14 +36,15 @@ pub fn render_toolbar(
         .fill(panel_bg)
         .inner_margin(egui::Margin::symmetric(4, 4));
 
-    let panel_response = egui::SidePanel::left("toolbar")
-        .exact_width(TOOLBAR_WIDTH)
-        .resizable(false)
-        .frame(toolbar_frame)
-        .show_separator_line(false)
-        .show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+    let panel_response = panel_viewport.with_ui(ctx, |viewport_ui| {
+        egui::Panel::left("toolbar")
+            .exact_size(TOOLBAR_WIDTH)
+            .resizable(false)
+            .frame(toolbar_frame)
+            .show_separator_line(false)
+            .show(viewport_ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
                 let active_color = to_egui_color32(theme.accent_primary());
                 let inactive_color = to_egui_color32(theme.text_dim());
                 let active_bg = to_egui_color32_alpha(theme.accent_primary(), 30);
@@ -240,7 +242,8 @@ pub fn render_toolbar(
                     info!("Tile cache cleared via toolbar");
                 }
             });
-        });
+        })
+    });
 
     // Paint over the egui panel separator gap to the right of the toolbar.
     // egui's SidePanel reserves ~3px for separator/interaction at the inner

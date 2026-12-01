@@ -17,7 +17,7 @@ pub struct HoverOutline;
 /// Since Pointer events auto-propagate up the hierarchy, clicks on child
 /// mesh entities bubble up to the aircraft entity where this observer lives.
 pub fn on_aircraft_click(
-    event: On<Pointer<Click>>,
+    event: On<PointerClick>,
     aircraft_query: Query<&Aircraft>,
     mut list_state: ResMut<AircraftListState>,
     mut follow_state: ResMut<CameraFollowState>,
@@ -33,7 +33,7 @@ pub fn on_aircraft_click(
 
 /// Observer triggered when the pointer enters an aircraft entity.
 pub fn on_aircraft_hover(
-    event: On<Pointer<Over>>,
+    event: On<PointerOver>,
     mut commands: Commands,
     hover_query: Query<(), With<HoverOutline>>,
 ) {
@@ -48,7 +48,7 @@ pub fn on_aircraft_hover(
 
 /// Observer triggered when the pointer leaves an aircraft entity.
 pub fn on_aircraft_out(
-    event: On<Pointer<Out>>,
+    event: On<PointerOut>,
     mut commands: Commands,
     hover_query: Query<(), With<HoverOutline>>,
 ) {
@@ -259,7 +259,7 @@ pub fn pick_aircraft_2d(
     }
 
     if let Ok(mut ctx) = egui_ctx.single_mut() {
-        if ctx.get_mut().wants_pointer_input() {
+        if ctx.get_mut().egui_wants_pointer_input() {
             return;
         }
     }
