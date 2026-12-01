@@ -95,6 +95,34 @@ cargo run
 cargo run --release
 ```
 
+### Faster headless-agent development builds with Blaze (optional)
+
+On Apple Silicon, Blaze can reuse its running daemon to make subsequent builds of the headless
+fusion agent incremental. The verified version is a prerelease; install it with:
+
+```bash
+curl -fsSL https://ix.dev/blaze | \
+  CARGO_HOME="$HOME/.local/share/blaze-0.20261029.7" sh -s -- --version 0.20261029.7
+export BLAZE="$HOME/.local/share/blaze-0.20261029.7/bin/blaze"
+make build-agent-blaze
+make run-agent-blaze
+```
+
+The separate `CARGO_HOME` keeps this prerelease isolated from an existing Blaze installation.
+
+These targets build and run only the native debug `airjedi-agent` package; they do not build or
+launch the desktop UI or create an `.app` bundle. The desktop app currently hits unsupported egui
+numeric conversions and a Bevy async layout in Blaze, so use `cargo run` for desktop iteration.
+`BLAZE=/path/to/blaze` selects a specific installation. The tested prerelease is
+[Blaze v0.20261029.7](https://github.com/indexable-inc/blaze/releases/tag/v0.20261029.7).
+The workspace allows only Homebrew's `xz` Cellar path for the `lzma-sys` build script; no build
+scripts are taken out of Blaze's sandbox. Expect the first agent build to be slow; the benefit is
+in later edit/build cycles. No before/after speed benchmark has been recorded yet.
+
+Cargo remains the default and authoritative toolchain. The desktop app, `make app`, universal
+packaging, release builds, and CI continue to use Cargo; Blaze is not used for the
+`x86_64-apple-darwin` slice.
+
 ### macOS App Bundle
 
 ```bash

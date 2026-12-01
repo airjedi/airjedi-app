@@ -2,6 +2,9 @@
 members = ["airjedi-core", "airjedi-fusion", "crates/adsb-client", "airjedi-web", "airjedi-net", "airjedi-agent"]
 resolver = "2"
 
+[workspace.metadata.blaze.sandbox]
+build-script-link-dirs = ["/opt/homebrew/Cellar/xz", "/usr/local/Cellar/xz"]
+
 [package]
 name = "airjedi_bevy"
 version = "0.1.3"
