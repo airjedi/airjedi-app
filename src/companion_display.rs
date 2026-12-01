@@ -20,7 +20,7 @@ use bevy::{
         WindowResolution,
     },
 };
-use bevy_egui::{egui, EguiContext, EguiMultipassSchedule};
+use bevy_egui::{egui, EguiContext, EguiSchedule};
 use std::ops::DerefMut;
 
 use crate::config::{self, AppConfig, CompanionDisplayConfig, CompanionProjectionMode};
@@ -517,7 +517,7 @@ fn spawn_companion_window(
                 ..default()
             },
             RenderTarget::Window(WindowRef::Entity(win_entity)),
-            EguiMultipassSchedule::new(CompanionEguiPass),
+            EguiSchedule::new(CompanionEguiPass),
             // Empty render layer so map/3D world entities never render here
             RenderLayers::layer(12),
         ))
