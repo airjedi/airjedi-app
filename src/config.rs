@@ -223,15 +223,30 @@ fn default_agent_endpoint() -> String {
         .unwrap_or_else(|| "127.0.0.1:5599".to_string())
 }
 
+/// Named optional Fusion Agent source selectable in the Data Sources UI.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AgentSourceConfig {
+    /// Stable identifier for this agent source (survives renames).
+    #[serde(default = "generate_feed_id")]
+    pub id: String,
+    /// User-friendly name (e.g. "AirJedi Pi" or "WOPR (worker-0)").
+    pub name: String,
+    /// Agent endpoint in `host:port` format.
+    pub endpoint: String,
+}
+
 /// Configuration for the remote/headless Fusion Agent connection.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AgentConnectionConfig {
     /// Whether the Fusion Agent connection is active.
     #[serde(default)]
     pub enabled: bool,
-    /// Agent endpoint in `host:port` format.
+    /// Active agent endpoint in `host:port` format.
     #[serde(default = "default_agent_endpoint")]
     pub endpoint: String,
+    /// Optional saved Fusion Agent sources to switch between in the UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<AgentSourceConfig>,
     /// Snapshot of per-feed `(feed_id -> enabled)` states captured before the
     /// agent was enabled, restored when the agent is disabled.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -243,6 +258,7 @@ impl Default for AgentConnectionConfig {
         Self {
             enabled: false,
             endpoint: default_agent_endpoint(),
+            sources: Vec::new(),
             saved_feed_states: HashMap::new(),
         }
     }
@@ -1485,5 +1501,37 @@ mod enrichment_source_config_tests {
         assert!(reloaded.agent.saved_feed_states.is_empty());
         assert!(reloaded.feeds[0].enabled);
         assert!(!reloaded.feeds[1].enabled);
+    }
+
+    #[test]
+    fn agent_sources_round_trip_through_toml() {
+        let toml_str = r#"
+            [agent]
+            enabled = true
+            endpoint = "192.168.1.10:5599"
+
+            [[agent.sources]]
+            id = "agent-pi"
+            name = "AirJedi Pi"
+            endpoint = "192.168.1.10:5599"
+
+            [[agent.sources]]
+            id = "agent-wopr"
+            name = "WOPR (worker-0)"
+            endpoint = "192.168.3.203:5599"
+
+            [map]
+            default_latitude = 37.6872
+            default_longitude = -97.3301
+            default_zoom = 10
+            basemap_style = "CartoDark"
+        "#;
+
+        let config: AppConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert!(config.agent.enabled);
+        assert_eq!(config.agent.endpoint, "192.168.1.10:5599");
+        assert_eq!(config.agent.sources.len(), 2);
+        assert_eq!(config.agent.sources[1].name, "WOPR (worker-0)");
+        assert_eq!(config.agent.sources[1].endpoint, "192.168.3.203:5599");
     }
 }

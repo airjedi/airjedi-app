@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::airspace::{AirspaceData, AirspaceDisplayState};
 use crate::coverage::CoverageState;
 use crate::adsb::FeedConnectionManager;
-use crate::config::{FeedProtocol, FeedSourceConfig};
+use crate::config::{AgentSourceConfig, EnrichmentSourceConfig, FeedProtocol, FeedSourceConfig};
 use crate::export::{ExportFormat, ExportState};
 use crate::recording::{PlaybackState, RecordingState};
 use crate::terrain::TerrainState;
@@ -367,8 +367,86 @@ pub fn render_data_sources_tab(
     });
 
     ui.indent("agent_connection_config", |ui| {
+        if !app_config.agent.sources.is_empty() {
+            let mut agent_sources = app_config.agent.sources.clone();
+            let mut agent_sources_changed = false;
+            let mut remove_agent_idx = None;
+
+            for (idx, src) in agent_sources.iter_mut().enumerate() {
+                let is_selected = app_config.agent.endpoint == src.endpoint && !src.endpoint.is_empty();
+                ui.horizontal(|ui| {
+                    if ui
+                        .radio(is_selected, "")
+                        .on_hover_text("Select this Fusion Agent endpoint")
+                        .clicked()
+                    {
+                        app_config.agent.endpoint = src.endpoint.clone();
+                        save = true;
+                    }
+                    if ui
+                        .selectable_label(is_selected, egui::RichText::new(&src.name).strong())
+                        .clicked()
+                    {
+                        app_config.agent.endpoint = src.endpoint.clone();
+                        save = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("\u{2716}")
+                            .on_hover_text("Remove agent source")
+                            .clicked()
+                        {
+                            remove_agent_idx = Some(idx);
+                        }
+                    });
+                });
+
+                ui.indent(format!("agent_src_{}", idx), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        let resp = ui.text_edit_singleline(&mut src.name);
+                        if resp.changed() {
+                            agent_sources_changed = true;
+                        }
+                        if resp.lost_focus() && agent_sources_changed {
+                            save = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Endpoint:");
+                        let was_active = app_config.agent.endpoint == src.endpoint;
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut src.endpoint)
+                                .hint_text("e.g. 192.168.3.203:5599"),
+                        );
+                        if resp.changed() {
+                            agent_sources_changed = true;
+                            if was_active {
+                                app_config.agent.endpoint = src.endpoint.clone();
+                            }
+                        }
+                        if (resp.lost_focus() && agent_sources_changed)
+                            || (resp.changed() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        {
+                            save = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+
+            if let Some(idx) = remove_agent_idx {
+                agent_sources.remove(idx);
+                agent_sources_changed = true;
+                save = true;
+            }
+            if agent_sources_changed {
+                app_config.agent.sources = agent_sources;
+            }
+        }
+
         ui.horizontal(|ui| {
-            ui.label("Endpoint:");
+            ui.label("Active Endpoint:");
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut app_config.agent.endpoint)
                     .hint_text("e.g. 192.168.1.10:5599"),
@@ -379,6 +457,24 @@ pub fn render_data_sources_tab(
                 save = true;
             }
         });
+
+        ui.add_space(2.0);
+        if ui.button("+ Add Agent").clicked() {
+            if app_config.agent.sources.is_empty() && !app_config.agent.endpoint.trim().is_empty() {
+                app_config.agent.sources.push(AgentSourceConfig {
+                    id: crate::config::new_feed_id(),
+                    name: "Primary Agent".to_string(),
+                    endpoint: app_config.agent.endpoint.clone(),
+                });
+            }
+            let next = app_config.agent.sources.len() + 1;
+            app_config.agent.sources.push(AgentSourceConfig {
+                id: crate::config::new_feed_id(),
+                name: format!("Agent {}", next),
+                endpoint: String::new(),
+            });
+            save = true;
+        }
     });
 
     ui.add_space(6.0);
@@ -667,6 +763,99 @@ pub fn render_data_sources_tab(
 
     if changed {
         app_config.feeds = feeds;
+    }
+
+    ui.add_space(6.0);
+    ui.separator();
+
+    // =========================================================================
+    // Section 3: Enrichment Sources (readsb / ultrafeeder NDJSON port 30047)
+    // =========================================================================
+    ui.strong("Enrichment Sources (readsb JSON)");
+    ui.label(
+        egui::RichText::new("Annotates tracks with ADS-B / MLAT / TIS-B source & NIC accuracy")
+            .size(10.0)
+            .color(egui::Color32::GRAY),
+    );
+    ui.add_space(4.0);
+
+    let mut enrichments = app_config.enrichment_sources.clone();
+    let mut enrichments_changed = false;
+    let mut remove_enrich_idx = None;
+
+    for (idx, src) in enrichments.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut src.enabled, "").changed() {
+                enrichments_changed = true;
+                save = true;
+            }
+            let dot_color = if src.enabled {
+                egui::Color32::GREEN
+            } else {
+                egui::Color32::GRAY
+            };
+            ui.colored_label(dot_color, "\u{25CF}");
+            ui.strong(&src.name);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("\u{2716}")
+                    .on_hover_text("Remove enrichment source")
+                    .clicked()
+                {
+                    remove_enrich_idx = Some(idx);
+                }
+            });
+        });
+
+        ui.indent(format!("enrichment_{}", idx), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                let resp = ui.text_edit_singleline(&mut src.name);
+                if resp.changed() {
+                    enrichments_changed = true;
+                }
+                if resp.lost_focus() && enrichments_changed {
+                    save = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Endpoint:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut src.endpoint)
+                        .hint_text("e.g. 192.168.3.203:30047"),
+                );
+                if resp.changed() {
+                    enrichments_changed = true;
+                }
+                if resp.lost_focus() && enrichments_changed {
+                    save = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+
+    if let Some(idx) = remove_enrich_idx {
+        enrichments.remove(idx);
+        enrichments_changed = true;
+        save = true;
+    }
+
+    if ui.button("+ Add Enrichment Source").clicked() {
+        let next = enrichments.len() + 1;
+        enrichments.push(EnrichmentSourceConfig {
+            id: crate::config::new_feed_id(),
+            name: format!("readsb JSON {}", next),
+            endpoint: String::new(),
+            enabled: false,
+        });
+        enrichments_changed = true;
+        save = true;
+    }
+
+    if enrichments_changed {
+        app_config.enrichment_sources = enrichments;
     }
 
     if save {
@@ -1515,5 +1704,45 @@ mod tests {
         assert!(harness.state().config.feeds[0].enabled);
         assert!(!harness.state().config.feeds[1].enabled);
         assert!(harness.state().config.agent.saved_feed_states.is_empty());
+    }
+
+    #[test]
+    fn test_data_sources_tab_switching_agent_sources_and_enrichment() {
+        let mut init = DataSourcesTabTestState::default();
+        init.config.agent.enabled = true;
+        init.config.agent.endpoint = "192.168.1.10:5599".to_string();
+        init.config.agent.sources = vec![
+            AgentSourceConfig {
+                id: "agent-pi".to_string(),
+                name: "AirJedi Pi".to_string(),
+                endpoint: "192.168.1.10:5599".to_string(),
+            },
+            AgentSourceConfig {
+                id: "agent-wopr".to_string(),
+                name: "WOPR (worker-0)".to_string(),
+                endpoint: "192.168.3.203:5599".to_string(),
+            },
+        ];
+        init.config.enrichment_sources = vec![EnrichmentSourceConfig {
+            id: "readsb-json-wopr".to_string(),
+            name: "readsb JSON (wopr)".to_string(),
+            endpoint: "192.168.3.203:30047".to_string(),
+            enabled: false,
+        }];
+
+        let mut harness = Harness::new_ui_state(
+            |ui, state: &mut DataSourcesTabTestState| {
+                render_data_sources_tab(ui, None, None, &mut state.config, &mut state.location_ui);
+            },
+            init,
+        );
+
+        harness.get_by_label("WOPR (worker-0)").click();
+        harness.run();
+        assert_eq!(harness.state().config.agent.endpoint, "192.168.3.203:5599");
+
+        harness.get_by_label("AirJedi Pi").click();
+        harness.run();
+        assert_eq!(harness.state().config.agent.endpoint, "192.168.1.10:5599");
     }
 }
