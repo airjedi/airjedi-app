@@ -26,7 +26,7 @@ pub use history::{
     record_history_system, HistoryConfig, HistoryRecorder, HistoryRecorderDiagnostics,
 };
 pub use sensor::{Measurement, SensorObservation};
-pub use store::TimelineStore;
+pub use store::{TimelineStore, TimelineStoreDiagnostics};
 pub use track::{Track, TrackQuality, TrackStatus};
 pub use types::*;
 

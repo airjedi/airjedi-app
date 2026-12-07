@@ -19,10 +19,14 @@
 //! - `--history-retention-minutes N`    - retain N minutes of server history.
 //! - `--history-sampling-seconds N`     - sample server history every N seconds.
 
-mod history_transport;
-mod ingest;
-mod live_ingest;
-mod replicate_tracks;
+use airjedi_agent::history_transport::{
+    pump_history_transfers, receive_history_requests, HistoryTransferServer,
+};
+use airjedi_agent::ingest::{default_fixture_dir, load_scene, make_observation, Contact, Scene};
+use airjedi_agent::live_ingest;
+use airjedi_agent::replicate_tracks::{
+    sync_replicated_history, sync_replicated_tracks, MlatSet, TrackEntityMap,
+};
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -44,14 +48,6 @@ use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy_replicon::prelude::{RepliconChannels, RepliconPlugins};
 use bevy_replicon_renet::RepliconRenetPlugins;
-
-use crate::history_transport::{
-    pump_history_transfers, receive_history_requests, HistoryTransferServer,
-};
-use crate::ingest::{default_fixture_dir, load_scene, make_observation, Contact, Scene};
-use crate::replicate_tracks::{
-    sync_replicated_history, sync_replicated_tracks, MlatSet, TrackEntityMap,
-};
 
 /// Where the agent gets observations from.
 enum Ingest {
@@ -359,6 +355,7 @@ fn run_server(ingest: Ingest, port: u16, history_config: HistoryConfig) -> ! {
             let shared = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             live_ingest::spawn_beast_reader(addr.clone(), shared.clone());
             app.insert_resource(live_ingest::LiveAircraft(shared))
+                .init_resource::<live_ingest::LiveFeedDeduper>()
                 .insert_resource(LiveFeedTimer(Timer::from_seconds(
                     0.5,
                     TimerMode::Repeating,
@@ -418,14 +415,19 @@ fn log_diagnostics(
         .map(|estimate| estimate.samples.len())
         .sum();
     let sensor_sources: usize = contributions.iter().map(|value| value.sources.len()).sum();
+    let store_diag = store.diagnostics();
     let history_diag = history.diagnostics();
     let transfer_diag = transfers.diagnostics();
 
     info!(
-        "agent diag: rss_bytes={:?} live_contacts={live_contacts:?} observation_buffer={} stored_observations={} tracks={} display_entities={} entity_map={} estimate_samples={} sensor_sources={} history_tracks={} retained_samples={} retained_sample_bytes={} history_operations={} operation_bytes={} truncation_events={} pending_transfers={} transfer_clients={} selected_transfers={} background_transfers={} snapshot_samples={} snapshot_bytes={} buffered_operations={} retries={} cancellations={} rejected_requests={} revision_gaps={} session_invalidations={} snapshot_truncations={} completed_snapshots={} last_sync_latency_ms={:?}",
+        "agent diag: rss_bytes={:?} live_contacts={live_contacts:?} observation_buffer={} stored_observations={} store_associated={} store_unassociated={} store_track_buckets={} store_seen={} tracks={} display_entities={} entity_map={} estimate_samples={} sensor_sources={} history_tracks={} retained_samples={} retained_sample_bytes={} history_operations={} operation_bytes={} truncation_events={} pending_transfers={} transfer_clients={} selected_transfers={} background_transfers={} snapshot_samples={} snapshot_bytes={} buffered_operations={} retries={} cancellations={} rejected_requests={} revision_gaps={} session_invalidations={} snapshot_truncations={} completed_snapshots={} last_sync_latency_ms={:?}",
         process_rss_bytes(),
         buffer.observations.len(),
         store.total_observation_count(),
+        store_diag.associated_observations,
+        store_diag.unassociated_observations,
+        store_diag.track_buckets,
+        store_diag.seen_observations,
         tracks.iter().count(),
         displays.iter().count(),
         entity_map.0.len(),
@@ -475,6 +477,7 @@ fn feed_live_observations(
     time: Res<Time>,
     mut timer: ResMut<LiveFeedTimer>,
     live: Res<live_ingest::LiveAircraft>,
+    mut deduper: ResMut<live_ingest::LiveFeedDeduper>,
     mut buffer: ResMut<ObservationBuffer>,
 ) {
     timer.0.tick(time.delta());
@@ -482,11 +485,7 @@ fn feed_live_observations(
         return;
     }
     if let Ok(contacts) = live.0.lock() {
-        for c in contacts.iter() {
-            buffer
-                .observations
-                .push(make_observation(c, SensorKind::AdsbReceiver));
-        }
+        deduper.push_fresh_contacts(&contacts, &mut buffer);
     }
 }
 

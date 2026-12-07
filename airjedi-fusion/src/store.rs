@@ -34,6 +34,7 @@ pub fn observation_key(observation: &SensorObservation) -> Option<ObservationKey
 pub struct StoreConfig {
     pub hot_retention: Duration,
     pub max_observations_per_track: usize,
+    pub max_total_observations: usize,
 }
 
 impl Default for StoreConfig {
@@ -41,11 +42,25 @@ impl Default for StoreConfig {
         Self {
             hot_retention: Duration::from_secs(60),
             max_observations_per_track: 1000,
+            max_total_observations: 50_000,
         }
     }
 }
 
-#[derive(Resource)]
+/// Bounded diagnostic counters for [`TimelineStore`] memory accounting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimelineStoreDiagnostics {
+    pub associated_observations: usize,
+    pub unassociated_observations: usize,
+    pub track_buckets: usize,
+    pub seen_observations: usize,
+}
+
+fn is_observation_expired(observation: &SensorObservation, cutoff: Timestamp) -> bool {
+    observation.timestamp < cutoff || observation.receipt_time < cutoff
+}
+
+#[derive(Debug, Resource)]
 pub struct TimelineStore {
     by_track: HashMap<TrackId, VecDeque<StoredObservation>>,
     unassociated_obs: Vec<StoredObservation>,
@@ -79,6 +94,7 @@ impl TimelineStore {
         };
         self.next_index += 1;
         self.unassociated_obs.push(stored);
+        self.enforce_global_limit();
         true
     }
 
@@ -102,6 +118,21 @@ impl TimelineStore {
         if let Some(evicted) = evicted {
             self.forget_observation(&evicted.observation);
         }
+        self.enforce_global_limit();
+    }
+
+    /// Remove all stored observations for a despawned track and release its
+    /// dedup keys and bucket allocation immediately.
+    pub fn remove_track(&mut self, track_id: &TrackId) -> usize {
+        let Some(buffer) = self.by_track.remove(track_id) else {
+            return 0;
+        };
+        let removed = buffer.len();
+        for stored in buffer {
+            self.forget_observation(&stored.observation);
+        }
+        self.shrink_excess_capacity();
+        removed
     }
 
     #[must_use]
@@ -202,18 +233,18 @@ impl TimelineStore {
 
         let mut forgotten = Vec::new();
         for buffer in self.by_track.values_mut() {
-            while let Some(front) = buffer.front() {
-                if front.observation.timestamp < cutoff {
-                    if let Some(observation) = buffer.pop_front() {
-                        if let Some(key) = observation_key(&observation.observation) {
-                            forgotten.push(key);
-                        }
+            buffer.retain(|stored| {
+                if is_observation_expired(&stored.observation, cutoff) {
+                    if let Some(key) = observation_key(&stored.observation) {
+                        forgotten.push(key);
                     }
+                    false
                 } else {
-                    break;
+                    true
                 }
-            }
+            });
         }
+        self.by_track.retain(|_, buffer| !buffer.is_empty());
         for key in forgotten {
             self.seen_observations.remove(&key);
         }
@@ -221,11 +252,14 @@ impl TimelineStore {
         let (old_unassociated, remaining): (Vec<_>, Vec<_>) = self
             .unassociated_obs
             .drain(..)
-            .partition(|observation| observation.observation.timestamp < cutoff);
+            .partition(|observation| is_observation_expired(&observation.observation, cutoff));
         self.unassociated_obs = remaining;
         for observation in old_unassociated {
             self.forget_observation(&observation.observation);
         }
+
+        self.enforce_global_limit();
+        self.shrink_excess_capacity();
     }
 
     pub fn evict_and_collect(&mut self, now: Timestamp) -> Vec<StoredObservation> {
@@ -237,35 +271,111 @@ impl TimelineStore {
 
         let mut forgotten = Vec::new();
         for buffer in self.by_track.values_mut() {
-            while let Some(front) = buffer.front() {
-                if front.observation.timestamp < cutoff {
-                    if let Some(obs) = buffer.pop_front() {
-                        if let Some(key) = observation_key(&obs.observation) {
-                            forgotten.push(key);
-                        }
-                        evicted.push(obs);
+            let mut kept = VecDeque::with_capacity(buffer.len());
+            while let Some(obs) = buffer.pop_front() {
+                if is_observation_expired(&obs.observation, cutoff) {
+                    if let Some(key) = observation_key(&obs.observation) {
+                        forgotten.push(key);
                     }
+                    evicted.push(obs);
                 } else {
-                    break;
+                    kept.push_back(obs);
                 }
             }
+            *buffer = kept;
         }
+        self.by_track.retain(|_, buffer| !buffer.is_empty());
         for key in forgotten {
             self.seen_observations.remove(&key);
         }
 
-        let split_idx = self
+        let (old_unassociated, remaining): (Vec<_>, Vec<_>) = self
             .unassociated_obs
-            .iter()
-            .position(|o| o.observation.timestamp >= cutoff)
-            .unwrap_or(self.unassociated_obs.len());
-        let old_unassociated: Vec<_> = self.unassociated_obs.drain(..split_idx).collect();
+            .drain(..)
+            .partition(|observation| is_observation_expired(&observation.observation, cutoff));
+        self.unassociated_obs = remaining;
         for observation in &old_unassociated {
             self.forget_observation(&observation.observation);
         }
         evicted.extend(old_unassociated);
 
+        self.enforce_global_limit();
+        self.shrink_excess_capacity();
         evicted
+    }
+
+    fn enforce_global_limit(&mut self) {
+        let limit = self.config.max_total_observations.max(1);
+        let mut total = self.total_observation_count();
+        if total <= limit {
+            return;
+        }
+
+        // First trim excess unassociated observations (oldest first).
+        if !self.unassociated_obs.is_empty() && total > limit {
+            let drop_count = (total - limit).min(self.unassociated_obs.len());
+            let dropped: Vec<_> = self.unassociated_obs.drain(..drop_count).collect();
+            total -= dropped.len();
+            for stored in dropped {
+                self.forget_observation(&stored.observation);
+            }
+        }
+
+        // Then evict oldest observations across track buckets until within cap.
+        while total > limit {
+            let oldest_track = self
+                .by_track
+                .iter()
+                .filter_map(|(track_id, buffer)| {
+                    buffer
+                        .front()
+                        .map(|stored| (track_id.clone(), stored.store_index))
+                })
+                .min_by_key(|(_, store_index)| *store_index)
+                .map(|(track_id, _)| track_id);
+            let Some(track_id) = oldest_track else {
+                break;
+            };
+            let removed = self
+                .by_track
+                .get_mut(&track_id)
+                .and_then(VecDeque::pop_front);
+            if let Some(stored) = removed {
+                total -= 1;
+                self.forget_observation(&stored.observation);
+                if self
+                    .by_track
+                    .get(&track_id)
+                    .is_some_and(VecDeque::is_empty)
+                {
+                    self.by_track.remove(&track_id);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn shrink_excess_capacity(&mut self) {
+        if self.by_track.capacity() > 256 && self.by_track.len() * 4 < self.by_track.capacity() {
+            self.by_track.shrink_to_fit();
+        }
+        if self.seen_observations.capacity() > 1024
+            && self.seen_observations.len() * 4 < self.seen_observations.capacity()
+        {
+            self.seen_observations.shrink_to_fit();
+        }
+    }
+
+    #[must_use]
+    pub fn diagnostics(&self) -> TimelineStoreDiagnostics {
+        let associated_observations: usize = self.by_track.values().map(VecDeque::len).sum();
+        TimelineStoreDiagnostics {
+            associated_observations,
+            unassociated_observations: self.unassociated_obs.len(),
+            track_buckets: self.by_track.len(),
+            seen_observations: self.seen_observations.len(),
+        }
     }
 
     #[must_use]
@@ -492,5 +602,60 @@ mod tests {
             store.seen_observations.len() <= 1,
             "FIFO retention of one observation must retain at most one dedup identity"
         );
+    }
+
+    #[test]
+    fn evict_old_removes_empty_track_buckets_and_evicts_future_timestamp_by_receipt_time() {
+        let mut store = TimelineStore::new(StoreConfig {
+            hot_retention: Duration::from_secs(60),
+            ..Default::default()
+        });
+        let base = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let track_id = TrackId::new();
+
+        let mut skewed = make_identified_test_obs(1);
+        skewed.timestamp = base + chrono::Duration::hours(24);
+        skewed.receipt_time = base;
+        assert!(store.insert(skewed));
+        store.associate(0, &track_id);
+
+        assert_eq!(store.diagnostics().track_buckets, 1);
+        store.evict_old(base + chrono::Duration::seconds(61));
+
+        let diag = store.diagnostics();
+        assert_eq!(store.total_observation_count(), 0);
+        assert_eq!(diag.track_buckets, 0);
+        assert_eq!(diag.seen_observations, 0);
+    }
+
+    #[test]
+    fn remove_track_releases_bucket_and_dedup_keys() {
+        let mut store = TimelineStore::new(StoreConfig::default());
+        let track_id = TrackId::new();
+        for seq in 1..=5 {
+            assert!(store.insert(make_identified_test_obs(seq)));
+            store.associate(0, &track_id);
+        }
+        assert_eq!(store.diagnostics().track_buckets, 1);
+        assert_eq!(store.remove_track(&track_id), 5);
+        assert_eq!(store.total_observation_count(), 0);
+        assert_eq!(store.diagnostics().track_buckets, 0);
+        assert_eq!(store.diagnostics().seen_observations, 0);
+    }
+
+    #[test]
+    fn global_observation_limit_caps_store_memory() {
+        let mut store = TimelineStore::new(StoreConfig {
+            max_total_observations: 10,
+            ..Default::default()
+        });
+        let track_id = TrackId::new();
+        for seq in 1..=25 {
+            assert!(store.insert(make_identified_test_obs(seq)));
+            store.associate(0, &track_id);
+        }
+        let diag = store.diagnostics();
+        assert!(store.total_observation_count() <= 10);
+        assert!(diag.seen_observations <= 10);
     }
 }

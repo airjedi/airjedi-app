@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use rs1090::decode::bds::bds05::Source;
 use rs1090::decode::bds::bds09::AirborneVelocitySubType;
@@ -13,11 +13,18 @@ use super::{decorate_messages, Decoder, ObservationClock};
 use super::rs1090_mapping;
 use chrono::{DateTime, Utc};
 
+/// Evict decoder per-ICAO state after this much inactivity so long-running
+/// agents do not accumulate unbounded `known_icao` / `aircraft_state` entries.
+const DECODER_ICAO_TTL_SECS: i64 = 1_800;
+const DECODER_PRUNE_INTERVAL_SECS: i64 = 60;
+const DECODER_MAX_TRACKED_ICAOS: usize = 16_384;
+
 pub struct Rs1090Decoder {
-    known_icao: HashSet<Icao>,
+    known_icao: HashMap<Icao, DateTime<Utc>>,
     aircraft_state: BTreeMap<ICAO, AircraftState>,
     reference: Option<Position>,
     decode_count: u64,
+    last_prune: Option<DateTime<Utc>>,
     clock: ObservationClock,
 }
 
@@ -57,34 +64,88 @@ impl Rs1090Decoder {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            known_icao: HashSet::new(),
+            known_icao: HashMap::new(),
             aircraft_state: BTreeMap::new(),
             reference: None,
             decode_count: 0,
+            last_prune: None,
             clock: ObservationClock::default(),
         }
     }
 
-    fn extract_icao_and_validate(&mut self, msg: &Message) -> Option<Icao> {
+    /// Number of currently retained known ICAO addresses.
+    #[must_use]
+    pub fn known_icao_len(&self) -> usize {
+        self.known_icao.len()
+    }
+
+    /// Number of currently retained per-aircraft CPR/BDS states.
+    #[must_use]
+    pub fn aircraft_state_len(&self) -> usize {
+        self.aircraft_state.len()
+    }
+
+    /// Evict stale decoder ICAO and CPR state older than `DECODER_ICAO_TTL_SECS`.
+    pub fn prune_stale_at(&mut self, now: DateTime<Utc>) {
+        self.known_icao
+            .retain(|_, last_seen| (now - *last_seen).num_seconds() < DECODER_ICAO_TTL_SECS);
+        if self.known_icao.len() > DECODER_MAX_TRACKED_ICAOS {
+            let mut entries: Vec<(Icao, DateTime<Utc>)> =
+                self.known_icao.iter().map(|(&k, &v)| (k, v)).collect();
+            entries.sort_by_key(|(_, seen)| *seen);
+            let remove_count = self.known_icao.len() - DECODER_MAX_TRACKED_ICAOS;
+            for (icao, _) in entries.into_iter().take(remove_count) {
+                self.known_icao.remove(&icao);
+            }
+        }
+        self.aircraft_state
+            .retain(|icao, _| self.known_icao.contains_key(&Icao(icao.0)));
+        if self.known_icao.capacity() > 1024
+            && self.known_icao.len() * 4 < self.known_icao.capacity()
+        {
+            self.known_icao.shrink_to_fit();
+        }
+        self.last_prune = Some(now);
+    }
+
+    fn maybe_prune_stale(&mut self, now: DateTime<Utc>) {
+        let interval_elapsed = self
+            .last_prune
+            .is_none_or(|prev| (now - prev).num_seconds() >= DECODER_PRUNE_INTERVAL_SECS);
+        let over_cap = self.known_icao.len() > DECODER_MAX_TRACKED_ICAOS
+            || self.aircraft_state.len() > DECODER_MAX_TRACKED_ICAOS;
+        if interval_elapsed || over_cap {
+            self.prune_stale_at(now);
+        }
+    }
+
+    fn extract_icao_and_validate(
+        &mut self,
+        msg: &Message,
+        receipt_time: DateTime<Utc>,
+    ) -> Option<Icao> {
         match &msg.df {
             DF::AllCallReply { icao, .. } => {
                 let addr = Icao(icao.0);
-                self.known_icao.insert(addr);
+                self.known_icao.insert(addr, receipt_time);
                 Some(addr)
             }
             DF::ExtendedSquitterADSB(adsb) => {
                 let addr = Icao(adsb.icao24.0);
-                self.known_icao.insert(addr);
+                self.known_icao.insert(addr, receipt_time);
                 Some(addr)
             }
             DF::ExtendedSquitterTisB { cf, .. } => {
                 let addr = Icao(cf.aa.0);
-                self.known_icao.insert(addr);
+                self.known_icao.insert(addr, receipt_time);
                 Some(addr)
             }
             _ => {
                 let addr = Icao::from_parity(msg.crc);
-                if self.known_icao.contains(&addr) {
+                if let Some(last_seen) = self.known_icao.get_mut(&addr) {
+                    if receipt_time > *last_seen {
+                        *last_seen = receipt_time;
+                    }
                     Some(addr)
                 } else {
                     None
@@ -98,13 +159,14 @@ impl Rs1090Decoder {
         data: &[u8],
         signal_level: Option<f32>,
         timestamp: f64,
+        receipt_time: DateTime<Utc>,
     ) -> Vec<AircraftMessage> {
         let mut msg = match Message::try_from(data) {
             Ok(m) => m,
             Err(_) => return vec![],
         };
 
-        let icao = match self.extract_icao_and_validate(&msg) {
+        let icao = match self.extract_icao_and_validate(&msg, receipt_time) {
             Some(i) => i,
             None => return vec![],
         };
@@ -500,15 +562,14 @@ impl Decoder for Rs1090Decoder {
         frame: &Frame,
         receipt_time: DateTime<Utc>,
     ) -> Vec<super::DecodedMessage> {
+        if !matches!(frame.frame_type, FrameType::ModeSShort | FrameType::ModeSLong) {
+            return vec![];
+        }
+        self.maybe_prune_stale(receipt_time);
         let (observation_time, time_source) = self.clock.resolve(frame.timestamp, receipt_time);
         let timestamp = observation_time.timestamp() as f64
             + f64::from(observation_time.timestamp_subsec_nanos()) / 1_000_000_000.0;
-        let messages = match frame.frame_type {
-            FrameType::ModeSShort | FrameType::ModeSLong => {
-                self.decode_modes(&frame.data, frame.signal_level, timestamp)
-            }
-            _ => vec![],
-        };
+        let messages = self.decode_modes(&frame.data, frame.signal_level, timestamp, receipt_time);
         decorate_messages(frame, receipt_time, observation_time, time_source, messages)
     }
 
@@ -523,6 +584,7 @@ impl Decoder for Rs1090Decoder {
         self.aircraft_state.clear();
         self.reference = None;
         self.decode_count = 0;
+        self.last_prune = None;
         self.clock.reset();
     }
 }
@@ -564,5 +626,45 @@ impl CommBFields for DF21DataSelector {
         if let Some(ref v) = self.bds44 { result.push(DecodedBds::Bds44(v.clone())); }
         if let Some(ref v) = self.bds45 { result.push(DecodedBds::Bds45(v.clone())); }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+
+    #[test]
+    fn prunes_stale_known_icaos_and_aircraft_state() {
+        let mut decoder = Rs1090Decoder::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let stale_icao = Icao(0xA1B2C3);
+        let fresh_icao = Icao(0xD4E5F6);
+
+        decoder.known_icao.insert(stale_icao, t0);
+        decoder
+            .aircraft_state
+            .insert(ICAO(stale_icao.0), AircraftState::default());
+
+        let later = t0 + chrono::Duration::seconds(DECODER_ICAO_TTL_SECS + 10);
+        decoder.known_icao.insert(fresh_icao, later);
+        decoder
+            .aircraft_state
+            .insert(ICAO(fresh_icao.0), AircraftState::default());
+
+        // Trigger pruning via decode_at on a Mode-S frame at `later`.
+        let frame = Frame {
+            sequence: 1,
+            timestamp: Some(12_000_000),
+            signal_level: None,
+            data: Bytes::from_static(&[0u8; 7]),
+            frame_type: FrameType::ModeSShort,
+        };
+        let _ = decoder.decode_at(&frame, later);
+
+        assert_eq!(decoder.known_icao_len(), 1);
+        assert_eq!(decoder.aircraft_state_len(), 1);
+        assert!(decoder.known_icao.contains_key(&fresh_icao));
+        assert!(!decoder.known_icao.contains_key(&stale_icao));
     }
 }

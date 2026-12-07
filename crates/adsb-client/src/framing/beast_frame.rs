@@ -99,8 +99,16 @@ impl FrameDecoder {
     /// Try to extract the next complete frame from the buffer.
     pub fn next_frame(&mut self) -> Option<BeastFrame> {
         loop {
-            // Find the start byte
-            let start = self.buffer.iter().position(|&b| b == BEAST_ESCAPE)?;
+            // Find the start byte. If none is present, discard the accumulated
+            // non-BEAST garbage so a malformed stream cannot grow the buffer
+            // without bound.
+            let Some(start) = self.buffer.iter().position(|&b| b == BEAST_ESCAPE) else {
+                self.buffer.clear();
+                if self.buffer.capacity() > 65_536 {
+                    self.buffer.shrink_to(4096);
+                }
+                return None;
+            };
 
             // Skip any leading garbage before the escape
             if start > 0 {
@@ -346,5 +354,16 @@ mod tests {
         decoder.feed(&raw);
         let frame = decoder.next_frame().unwrap();
         assert_eq!(frame.msg_type, MessageType::ModeSShort);
+    }
+
+    #[test]
+    fn garbage_without_escape_does_not_grow_buffer() {
+        let mut decoder = FrameDecoder::new();
+        let chunk = vec![0x42u8; 16_384];
+        for _ in 0..8 {
+            decoder.feed(&chunk);
+            assert!(decoder.next_frame().is_none());
+            assert_eq!(decoder.buffer_len(), 0);
+        }
     }
 }

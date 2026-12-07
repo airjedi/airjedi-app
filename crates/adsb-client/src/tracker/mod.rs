@@ -227,6 +227,7 @@ impl Aircraft {
     }
 
     /// Update position with validation.
+    #[allow(clippy::too_many_arguments)]
     fn update_position(
         &mut self,
         lat: f64,
@@ -235,6 +236,7 @@ impl Aircraft {
         center_lon: f64,
         max_distance: f64,
         observation_time: DateTime<Utc>,
+        record_history: bool,
     ) -> bool {
         // Check if position is within max distance from center
         let distance_from_center = haversine_distance(center_lat, center_lon, lat, lon);
@@ -271,21 +273,24 @@ impl Aircraft {
             }
         }
 
-        // Only add to history if position has changed significantly
-        let should_add = if let (Some(last_lat), Some(last_lon)) = (self.latitude, self.longitude) {
-            let distance = ((lat - last_lat).powi(2) + (lon - last_lon).powi(2)).sqrt();
-            distance > POSITION_CHANGE_THRESHOLD_DEGREES
-        } else {
-            true
-        };
+        if record_history {
+            // Only add to history if position has changed significantly
+            let should_add = if let (Some(last_lat), Some(last_lon)) = (self.latitude, self.longitude)
+            {
+                let distance = ((lat - last_lat).powi(2) + (lon - last_lon).powi(2)).sqrt();
+                distance > POSITION_CHANGE_THRESHOLD_DEGREES
+            } else {
+                true
+            };
 
-        if should_add {
-            self.position_history.push(PositionPoint {
-                lat,
-                lon,
-                altitude: self.altitude,
-                timestamp: observation_time,
-            });
+            if should_add {
+                self.position_history.push(PositionPoint {
+                    lat,
+                    lon,
+                    altitude: self.altitude,
+                    timestamp: observation_time,
+                });
+            }
         }
 
         self.latitude = Some(lat);
@@ -300,8 +305,14 @@ impl Aircraft {
     }
 
     fn cleanup_old_history_at(&mut self, now: DateTime<Utc>, max_age_seconds: i64) {
-        self.position_history
-            .retain(|point| (now - point.timestamp).num_seconds() < max_age_seconds);
+        if max_age_seconds <= 0 {
+            self.position_history.clear();
+            return;
+        }
+        self.position_history.retain(|point| {
+            let age_secs = (now - point.timestamp).num_seconds();
+            age_secs >= -5 && age_secs < max_age_seconds
+        });
     }
 }
 
@@ -473,6 +484,7 @@ impl AircraftTracker {
                         self.center_lon,
                         self.max_distance_miles,
                         timing.observation_time,
+                        self.position_history_secs > 0,
                     );
                 if updated {
                     if let Some(alt) = altitude.filter(|_| altitude_is_fresh) {
@@ -663,6 +675,10 @@ impl AircraftTracker {
         for icao in removed {
             self.aircraft.remove(&icao);
             let _ = self.event_tx.send(TrackerEvent::AircraftRemoved(icao));
+        }
+
+        if self.aircraft.capacity() > 256 && self.aircraft.len() * 4 < self.aircraft.capacity() {
+            self.aircraft.shrink_to_fit();
         }
     }
 }
@@ -958,5 +974,32 @@ mod tests {
 
         let aircraft = tracker.get_by_icao(Icao(0xA1B2C3)).unwrap();
         assert!(aircraft.latitude.is_none());
+    }
+
+    #[test]
+    fn zero_position_history_secs_skips_history_allocations() {
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut tracker = AircraftTracker::new(TrackerConfig {
+            center: Some((33.9425, -118.4081)),
+            position_history_secs: 0,
+            ..Default::default()
+        });
+
+        for i in 0..5u64 {
+            let t = base + chrono::Duration::seconds(i as i64);
+            let timing = MessageTiming {
+                observation_time: t,
+                receipt_time: t,
+                time_source: TimeSourceQuality::ReceiverClock,
+                identity: ObservationIdentity {
+                    frame_sequence: i + 1,
+                    payload_index: 0,
+                },
+            };
+            tracker.process_decoded_message(position_message(timing, 34.0 + i as f64 * 0.05));
+        }
+
+        assert_eq!(tracker.positioned_len(), 1);
+        assert_eq!(tracker.position_history_len(), 0);
     }
 }

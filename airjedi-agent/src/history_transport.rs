@@ -507,7 +507,7 @@ pub fn pump_history_transfers(
             continue;
         }
         let max_buffered_operations = transfers.config.max_buffered_operations;
-        let Some((client_id, message, remove_after, completed_latency)) = (|| {
+        let Some((client_id, message, remove_after, completed_latency, released_snapshot)) = (|| {
             let transfer = transfers.transfers.get_mut(&key)?;
 
             let operations = history
@@ -544,10 +544,17 @@ pub fn pump_history_transfers(
                     HistoryServerMessage::SnapshotChunk(chunk),
                     false,
                     None,
+                    None,
                 ))
             } else if !transfer.complete_sent {
                 transfer.complete_sent = true;
                 let latency = transfer.started_at.elapsed().as_millis() as u64;
+                let chunk_count = transfer.chunks.len() as u16;
+                let released = (transfer.snapshot_samples, transfer.snapshot_bytes);
+                transfer.chunks.clear();
+                transfer.chunks.shrink_to_fit();
+                transfer.snapshot_samples = 0;
+                transfer.snapshot_bytes = 0;
                 let complete = HistorySnapshotComplete {
                     session_id: transfer.request.session_id,
                     track_id,
@@ -556,13 +563,14 @@ pub fn pump_history_transfers(
                     sample_cutoff: transfer.sample_cutoff,
                     snapshot_revision: transfer.snapshot_revision,
                     coverage: transfer.coverage.clone(),
-                    chunk_count: transfer.chunks.len() as u16,
+                    chunk_count,
                 };
                 Some((
                     transfer.client_id,
                     HistoryServerMessage::SnapshotComplete(complete),
                     false,
                     Some(latency),
+                    Some(released),
                 ))
             } else if let Some(operation) = transfer.queued_operations.pop_front() {
                 let remove_after = matches!(operation.kind, HistoryOperationKind::Remove);
@@ -578,6 +586,7 @@ pub fn pump_history_transfers(
                     transfer.client_id,
                     HistoryServerMessage::Operation(operation_message),
                     remove_after,
+                    None,
                     None,
                 ))
             } else {
@@ -606,6 +615,11 @@ pub fn pump_history_transfers(
             }
             continue;
         };
+
+        if let Some((samples, bytes)) = released_snapshot {
+            transfers.snapshot_samples = transfers.snapshot_samples.saturating_sub(samples);
+            transfers.snapshot_bytes = transfers.snapshot_bytes.saturating_sub(bytes);
+        }
 
         if let Some(latency) = completed_latency {
             transfers.diagnostics.completed_snapshots =
@@ -864,5 +878,49 @@ mod tests {
         assert_eq!(diagnostics.pending_transfers, 0);
         assert_eq!(diagnostics.snapshot_samples, 0);
         assert_eq!(diagnostics.session_invalidations, 1);
+    }
+
+    #[test]
+    fn completed_snapshot_releases_in_flight_chunk_memory() {
+        let (history, tracks) = history(1);
+        let session = history.session_id();
+        let now = input(0).state_time;
+        let mut app = App::new();
+        app.add_message::<ToClients<HistoryServerMessage>>();
+
+        let client_entity = app.world_mut().spawn(ConnectedClient { max_size: 1200 }).id();
+        let client_id = ClientId::from(client_entity);
+        let mut server = HistoryTransferServer::default();
+        server.ensure_session(session);
+        server
+            .start(
+                client_id,
+                request(
+                    session,
+                    tracks[0].clone(),
+                    HistoryRequestId::new(),
+                    HistoryRequestPriority::Selected,
+                ),
+                &history,
+                now,
+            )
+            .unwrap();
+        assert_eq!(server.diagnostics().snapshot_samples, 1);
+        assert!(server.diagnostics().snapshot_bytes > 0);
+
+        app.insert_resource(history);
+        app.insert_resource(FusionClock::fixed(now));
+        app.insert_resource(server);
+        app.add_systems(Update, pump_history_transfers);
+
+        // Tick 1 sends SnapshotChunk; Tick 2 sends SnapshotComplete and frees chunks.
+        app.update();
+        app.update();
+
+        let diag = app.world().resource::<HistoryTransferServer>().diagnostics();
+        assert_eq!(diag.completed_snapshots, 1);
+        assert_eq!(diag.pending_transfers, 1);
+        assert_eq!(diag.snapshot_samples, 0);
+        assert_eq!(diag.snapshot_bytes, 0);
     }
 }

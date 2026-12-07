@@ -190,6 +190,11 @@ pub fn track_initiation_system(
     initiator
         .processed_observations
         .retain(|key| store.contains_observation_key(key));
+    if initiator.processed_observations.capacity() > 1024
+        && initiator.processed_observations.len() * 4 < initiator.processed_observations.capacity()
+    {
+        initiator.processed_observations.shrink_to_fit();
+    }
 
     if store.unassociated().is_empty() {
         return;
@@ -283,6 +288,7 @@ pub fn track_initiation_system(
 pub fn track_cleanup_system(
     mut commands: Commands,
     mut spatial_index: ResMut<SpatialIndex>,
+    mut store: ResMut<TimelineStore>,
     lifecycle: Res<LifecycleProfiles>,
     tracks: Query<(Entity, &Track, &TrackQuality, &TargetClassification)>,
 ) {
@@ -292,6 +298,7 @@ pub fn track_cleanup_system(
             let cleanup_after = config.coast_timeout + config.lost_timeout + config.cleanup_delay;
             if quality.staleness > cleanup_after {
                 spatial_index.remove_track(&track.id);
+                store.remove_track(&track.id);
                 commands.entity(entity).despawn();
             }
         }

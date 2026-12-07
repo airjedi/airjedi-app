@@ -20,6 +20,7 @@ pub struct SpatialIndex {
 
 const MIN_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 const REBUILD_STALE_THRESHOLD: u64 = 200;
+const IMMEDIATE_REBUILD_STALE_THRESHOLD: u64 = 2_000;
 
 fn is_valid_position(lat: f64, lon: f64) -> bool {
     lat.is_finite()
@@ -105,6 +106,9 @@ impl SpatialIndex {
 
     #[must_use]
     pub fn needs_compaction(&self) -> bool {
+        if self.stale_count >= IMMEDIATE_REBUILD_STALE_THRESHOLD {
+            return true;
+        }
         let dominated_by_stale = self.stale_count > REBUILD_STALE_THRESHOLD;
         let live = self.track_to_item.len() as u64;
         let bloated = live > 0 && self.next_item > live * 3;

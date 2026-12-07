@@ -20,18 +20,38 @@ pub use rs1090_decoder::Rs1090Decoder;
 const BEAST_TICK_MASK: u64 = (1 << 48) - 1;
 const BEAST_TICK_HALF_RANGE: u64 = 1 << 47;
 const BEAST_TICKS_PER_SECOND: u64 = 12_000_000;
+/// Magic 48-bit BEAST timestamp used by dump1090/readsb/mlat-client for
+/// synthetic MLAT frames (`FF 00 'M' 'L' 'A' 'T'`). Not a real 12 MHz tick.
+const BEAST_MLAT_MAGIC_TIMESTAMP: u64 = 0xFF00_4D4C_4154;
+/// Maximum amount a live receiver-clock timestamp may run ahead of receipt time
+/// before re-anchoring to prevent future-dated observations from defeating
+/// hot-store and history eviction.
+const MAX_LIVE_FUTURE_SKEW_SECS: i64 = 5;
+/// Maximum amount a live receiver-clock timestamp may lag behind receipt time
+/// before re-anchoring (e.g. after long crystal drift or receiver stall).
+const MAX_LIVE_PAST_SKEW_SECS: i64 = 60;
+/// Maximum single-frame forward tick jump accepted during deterministic replay
+/// when `receipt_time` does not advance.
+const MAX_REPLAY_STEP_TICKS: u64 = 3_600 * BEAST_TICKS_PER_SECOND;
+
+fn is_sentinel_beast_timestamp(ticks: u64) -> bool {
+    ticks == 0 || ticks == BEAST_MLAT_MAGIC_TIMESTAMP
+}
 
 /// Converts a BEAST receiver tick counter into anchored UTC observation time.
 ///
-/// BEAST carries a 48-bit 12 MHz counter, not UTC. The first timestamp in a
-/// decoder session is anchored to its receipt time. Subsequent timestamps use
+/// BEAST carries a 48-bit 12 MHz counter, not UTC. The first valid timestamp in
+/// a decoder session is anchored to its receipt time. Subsequent timestamps use
 /// modular forward deltas, which naturally handles the normal counter rollover.
-/// A discontinuity too large to distinguish from a receiver reset starts a new
-/// receipt-time anchor and is explicitly marked as such.
+/// Sentinel timestamps (`0`, MLAT magic `0xFF004D4C4154`) fall back to receipt
+/// time without disturbing the active receiver-clock anchor. Discontinuities or
+/// live drift beyond sane bounds start a new receipt-time anchor and are marked
+/// as `ReceiverReset`.
 #[derive(Debug, Default)]
 pub(crate) struct ObservationClock {
     last_ticks: Option<u64>,
     last_observation_time: Option<DateTime<Utc>>,
+    last_receipt_time: Option<DateTime<Utc>>,
 }
 
 impl ObservationClock {
@@ -45,9 +65,14 @@ impl ObservationClock {
             return (receipt_time, TimeSourceQuality::ReceiptTime);
         };
 
+        if is_sentinel_beast_timestamp(ticks) {
+            return (receipt_time, TimeSourceQuality::ReceiptTime);
+        }
+
         let Some(previous_ticks) = self.last_ticks else {
             self.last_ticks = Some(ticks);
             self.last_observation_time = Some(receipt_time);
+            self.last_receipt_time = Some(receipt_time);
             return (receipt_time, TimeSourceQuality::ReceiverClock);
         };
 
@@ -55,6 +80,18 @@ impl ObservationClock {
         if delta_ticks > BEAST_TICK_HALF_RANGE {
             self.last_ticks = Some(ticks);
             self.last_observation_time = Some(receipt_time);
+            self.last_receipt_time = Some(receipt_time);
+            return (receipt_time, TimeSourceQuality::ReceiverReset);
+        }
+
+        let live_receipt_advancing = self
+            .last_receipt_time
+            .is_some_and(|previous_receipt| receipt_time > previous_receipt);
+
+        if !live_receipt_advancing && delta_ticks > MAX_REPLAY_STEP_TICKS {
+            self.last_ticks = Some(ticks);
+            self.last_observation_time = Some(receipt_time);
+            self.last_receipt_time = Some(receipt_time);
             return (receipt_time, TimeSourceQuality::ReceiverReset);
         }
 
@@ -62,14 +99,29 @@ impl ObservationClock {
         let delta_nanos =
             ((u128::from(delta_ticks) * 1_000_000_000) / u128::from(BEAST_TICKS_PER_SECOND)) as i64;
         let observation_time = previous_time + Duration::nanoseconds(delta_nanos);
+
+        if live_receipt_advancing {
+            let skew = observation_time - receipt_time;
+            if skew > Duration::seconds(MAX_LIVE_FUTURE_SKEW_SECS)
+                || skew < -Duration::seconds(MAX_LIVE_PAST_SKEW_SECS)
+            {
+                self.last_ticks = Some(ticks);
+                self.last_observation_time = Some(receipt_time);
+                self.last_receipt_time = Some(receipt_time);
+                return (receipt_time, TimeSourceQuality::ReceiverReset);
+            }
+        }
+
         self.last_ticks = Some(ticks);
         self.last_observation_time = Some(observation_time);
+        self.last_receipt_time = Some(receipt_time);
         (observation_time, TimeSourceQuality::ReceiverClock)
     }
 
     pub(crate) fn reset(&mut self) {
         self.last_ticks = None;
         self.last_observation_time = None;
+        self.last_receipt_time = None;
     }
 }
 
@@ -229,5 +281,56 @@ mod tests {
 
         assert_eq!(first_times, second_times);
         assert_eq!(first_times[1] - first_times[0], Duration::seconds(1));
+    }
+
+    #[test]
+    fn zero_timestamp_frames_do_not_anchor_or_jump_receiver_clock() {
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut clock = ObservationClock::default();
+
+        // Readsb emits initial Mode-A/C / keepalive frames with ts=0 before
+        // Mode-S frames carrying the receiver's 12 MHz uptime counter.
+        let (t0, q0) = clock.resolve(Some(0), base);
+        assert_eq!(t0, base);
+        assert_eq!(q0, TimeSourceQuality::ReceiptTime);
+
+        let t1_receipt = base + Duration::milliseconds(50);
+        let (t1, q1) = clock.resolve(Some(0x2f_5d5f_1c2a), t1_receipt);
+        assert_eq!(t1, t1_receipt);
+        assert_eq!(q1, TimeSourceQuality::ReceiverClock);
+    }
+
+    #[test]
+    fn mlat_magic_timestamp_does_not_corrupt_receiver_clock() {
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut clock = ObservationClock::default();
+
+        let (t0, q0) = clock.resolve(Some(120_000_000), base);
+        assert_eq!(t0, base);
+        assert_eq!(q0, TimeSourceQuality::ReceiverClock);
+
+        let mlat_receipt = base + Duration::milliseconds(500);
+        let (t_mlat, q_mlat) = clock.resolve(Some(BEAST_MLAT_MAGIC_TIMESTAMP), mlat_receipt);
+        assert_eq!(t_mlat, mlat_receipt);
+        assert_eq!(q_mlat, TimeSourceQuality::ReceiptTime);
+
+        let next_receipt = base + Duration::seconds(1);
+        let (t1, q1) = clock.resolve(Some(132_000_000), next_receipt);
+        assert_eq!(q1, TimeSourceQuality::ReceiverClock);
+        assert_eq!(t1 - t0, Duration::seconds(1));
+    }
+
+    #[test]
+    fn live_forward_clock_jump_reanchors_to_receipt_time() {
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut clock = ObservationClock::default();
+
+        clock.resolve(Some(12_000_000), base);
+        let next_receipt = base + Duration::seconds(1);
+        // Receiver ticks jump +2 hours ahead while receipt time only advanced 1s.
+        let (observed, quality) = clock.resolve(Some(12_000_000 + 7_200 * 12_000_000), next_receipt);
+
+        assert_eq!(observed, next_receipt);
+        assert_eq!(quality, TimeSourceQuality::ReceiverReset);
     }
 }

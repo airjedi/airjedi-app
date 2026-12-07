@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::framing::{Frame, FrameType};
 use crate::protocol::beast::{adsb, cpr::CprState, modes};
@@ -7,14 +7,19 @@ use crate::protocol::{AircraftMessage, Icao, MessagePayload};
 use super::{decorate_messages, Decoder, ObservationClock};
 use chrono::{DateTime, Utc};
 
+const NATIVE_DECODER_ICAO_TTL_SECS: i64 = 1_800;
+const NATIVE_DECODER_PRUNE_INTERVAL_SECS: i64 = 60;
+const NATIVE_DECODER_MAX_TRACKED_ICAOS: usize = 16_384;
+
 /// Decoder that uses the built-in Mode-S/ADS-B decode pipeline.
 ///
 /// Wraps the existing decode logic from `protocol::beast::modes` and
 /// `protocol::beast::adsb`, operating on `Frame` input from any framer.
 pub struct NativeDecoder {
     cpr_state: HashMap<Icao, CprState>,
-    known_icao: HashSet<Icao>,
+    known_icao: HashMap<Icao, DateTime<Utc>>,
     reference_position: Option<(f64, f64)>,
+    last_prune: Option<DateTime<Utc>>,
     clock: ObservationClock,
 }
 
@@ -32,13 +37,44 @@ impl NativeDecoder {
     pub fn new() -> Self {
         Self {
             cpr_state: HashMap::new(),
-            known_icao: HashSet::new(),
+            known_icao: HashMap::new(),
             reference_position: None,
+            last_prune: None,
             clock: ObservationClock::default(),
         }
     }
 
-    fn decode_short(&mut self, data: &[u8], signal_level: Option<f32>) -> Option<AircraftMessage> {
+    fn maybe_prune_stale(&mut self, now: DateTime<Utc>) {
+        let interval_elapsed = self
+            .last_prune
+            .is_none_or(|prev| (now - prev).num_seconds() >= NATIVE_DECODER_PRUNE_INTERVAL_SECS);
+        let over_cap = self.known_icao.len() > NATIVE_DECODER_MAX_TRACKED_ICAOS
+            || self.cpr_state.len() > NATIVE_DECODER_MAX_TRACKED_ICAOS;
+        if !interval_elapsed && !over_cap {
+            return;
+        }
+        self.known_icao
+            .retain(|_, last_seen| (now - *last_seen).num_seconds() < NATIVE_DECODER_ICAO_TTL_SECS);
+        if self.known_icao.len() > NATIVE_DECODER_MAX_TRACKED_ICAOS {
+            let mut entries: Vec<(Icao, DateTime<Utc>)> =
+                self.known_icao.iter().map(|(&k, &v)| (k, v)).collect();
+            entries.sort_by_key(|(_, seen)| *seen);
+            let remove_count = self.known_icao.len() - NATIVE_DECODER_MAX_TRACKED_ICAOS;
+            for (icao, _) in entries.into_iter().take(remove_count) {
+                self.known_icao.remove(&icao);
+            }
+        }
+        self.cpr_state
+            .retain(|icao, _| self.known_icao.contains_key(icao));
+        self.last_prune = Some(now);
+    }
+
+    fn decode_short(
+        &mut self,
+        data: &[u8],
+        signal_level: Option<f32>,
+        receipt_time: DateTime<Utc>,
+    ) -> Option<AircraftMessage> {
         if data.len() < 7 {
             return None;
         }
@@ -50,15 +86,19 @@ impl NativeDecoder {
                     return None;
                 }
                 let icao = modes::icao_from_bytes(data);
-                self.known_icao.insert(icao);
+                self.known_icao.insert(icao, receipt_time);
                 icao
             }
             0 | 4 | 5 | 16 => {
                 let icao = modes::icao_from_parity(data);
-                if !self.known_icao.contains(&icao) {
+                if let Some(last_seen) = self.known_icao.get_mut(&icao) {
+                    if receipt_time > *last_seen {
+                        *last_seen = receipt_time;
+                    }
+                    icao
+                } else {
                     return None;
                 }
-                icao
             }
             _ => return None,
         };
@@ -112,7 +152,12 @@ impl NativeDecoder {
         }
     }
 
-    fn decode_long(&mut self, data: &[u8], signal_level: Option<f32>) -> Option<AircraftMessage> {
+    fn decode_long(
+        &mut self,
+        data: &[u8],
+        signal_level: Option<f32>,
+        receipt_time: DateTime<Utc>,
+    ) -> Option<AircraftMessage> {
         if data.len() < 14 {
             return None;
         }
@@ -125,7 +170,7 @@ impl NativeDecoder {
                     return None;
                 }
                 let icao = modes::icao_from_bytes(data);
-                self.known_icao.insert(icao);
+                self.known_icao.insert(icao, receipt_time);
 
                 let me = &data[4..11];
                 let tc = me[0] >> 3;
@@ -147,7 +192,11 @@ impl NativeDecoder {
             }
             16 => {
                 let icao = modes::icao_from_parity(data);
-                if !self.known_icao.contains(&icao) {
+                if let Some(last_seen) = self.known_icao.get_mut(&icao) {
+                    if receipt_time > *last_seen {
+                        *last_seen = receipt_time;
+                    }
+                } else {
                     return None;
                 }
                 let altitude = modes::decode_altitude_13bit(data);
@@ -166,7 +215,11 @@ impl NativeDecoder {
             }
             20 => {
                 let icao = modes::icao_from_parity(data);
-                if !self.known_icao.contains(&icao) {
+                if let Some(last_seen) = self.known_icao.get_mut(&icao) {
+                    if receipt_time > *last_seen {
+                        *last_seen = receipt_time;
+                    }
+                } else {
                     return None;
                 }
                 let altitude = modes::decode_altitude_13bit(data);
@@ -192,7 +245,11 @@ impl NativeDecoder {
             }
             21 => {
                 let icao = modes::icao_from_parity(data);
-                if !self.known_icao.contains(&icao) {
+                if let Some(last_seen) = self.known_icao.get_mut(&icao) {
+                    if receipt_time > *last_seen {
+                        *last_seen = receipt_time;
+                    }
+                } else {
                     return None;
                 }
                 let squawk = modes::decode_identity(data);
@@ -221,7 +278,7 @@ impl NativeDecoder {
                     return None;
                 }
                 let icao = modes::icao_from_bytes(data);
-                self.known_icao.insert(icao);
+                self.known_icao.insert(icao, receipt_time);
                 Some(AircraftMessage {
                     icao,
                     signal_level,
@@ -248,15 +305,19 @@ impl Default for NativeDecoder {
 
 impl Decoder for NativeDecoder {
     fn decode_at(&mut self, frame: &Frame, receipt_time: DateTime<Utc>) -> Vec<super::DecodedMessage> {
+        if matches!(frame.frame_type, FrameType::ModeAC | FrameType::TextLine) {
+            return vec![];
+        }
+        self.maybe_prune_stale(receipt_time);
         let (observation_time, time_source) = self.clock.resolve(frame.timestamp, receipt_time);
         let messages = match frame.frame_type {
-            FrameType::ModeAC | FrameType::TextLine => vec![],
+            FrameType::ModeAC | FrameType::TextLine => unreachable!(),
             FrameType::ModeSShort => self
-                .decode_short(&frame.data, frame.signal_level)
+                .decode_short(&frame.data, frame.signal_level, receipt_time)
                 .into_iter()
                 .collect(),
             FrameType::ModeSLong => self
-                .decode_long(&frame.data, frame.signal_level)
+                .decode_long(&frame.data, frame.signal_level, receipt_time)
                 .into_iter()
                 .collect(),
         };
@@ -269,6 +330,7 @@ impl Decoder for NativeDecoder {
 
     fn reset(&mut self) {
         self.cpr_state.clear();
+        self.last_prune = None;
         self.clock.reset();
     }
 }
@@ -339,7 +401,7 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].icao, Icao(0xA1B2C3));
         assert_eq!(msgs[0].signal_level, Some(0.5));
-        assert!(decoder.known_icao.contains(&Icao(0xA1B2C3)));
+        assert!(decoder.known_icao.contains_key(&Icao(0xA1B2C3)));
     }
 
     #[test]
@@ -353,7 +415,7 @@ mod tests {
 
         // Pre-register the ICAO that the parity field would resolve to
         let icao = modes::icao_from_parity(&msg);
-        decoder.known_icao.insert(icao);
+        decoder.known_icao.insert(icao, Utc::now());
 
         let msgs = decoder.decode(&frame);
         assert_eq!(msgs.len(), 1);
@@ -431,7 +493,7 @@ mod tests {
     #[test]
     fn reset_clears_cpr_but_keeps_icao() {
         let mut decoder = NativeDecoder::new();
-        decoder.known_icao.insert(Icao(0xABCDEF));
+        decoder.known_icao.insert(Icao(0xABCDEF), Utc::now());
         decoder
             .cpr_state
             .insert(Icao(0xABCDEF), CprState::new());
@@ -439,7 +501,7 @@ mod tests {
         decoder.reset();
 
         assert!(decoder.cpr_state.is_empty());
-        assert!(decoder.known_icao.contains(&Icao(0xABCDEF)));
+        assert!(decoder.known_icao.contains_key(&Icao(0xABCDEF)));
     }
 
     #[test]
