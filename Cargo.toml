@@ -53,6 +53,14 @@ tokio-cron-scheduler = "0.15"
 crossbeam-channel = "0.5"
 zip = "9"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Display discovery: `NSScreen::localizedName` is the only public API that
+# returns a display's marketing name (winit's `Monitor::name()` reports
+# "Monitor #<model>" on macOS). Versions match what winit 0.30 already links,
+# so this adds no extra compilation.
+objc2-app-kit = { version = "0.2.2", features = ["NSScreen"] }
+objc2-foundation = { version = "0.2.2", features = ["NSString"] }
+
 [build-dependencies]
 shadow-rs = { version = "2", features = ["build"] }
 # Build libgit2 from source (via shadow-rs -> git2) so the build does not depend

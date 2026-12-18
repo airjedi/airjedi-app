@@ -290,6 +290,8 @@ dependencies = [
  "image",
  "libc",
  "libgit2-sys",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "reqwest",
  "serde",
  "serde_json",
