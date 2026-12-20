@@ -435,12 +435,12 @@ fn poll_monitors(
 
     if matched.as_ref().map(|m| m.entity) != state.matched_monitor.as_ref().map(|m| m.entity) {
         if let Some(ref m) = matched {
-            info!(
+            debug!(
                 "Companion display detected: {} ({}x{}, EDID {:?})",
                 m.display_name, m.physical_width, m.physical_height, m.edid_key
             );
         } else if state.matched_monitor.is_some() {
-            info!("Companion display disconnected");
+            debug!("Companion display disconnected");
         }
     }
 
@@ -514,7 +514,7 @@ fn sync_companion_window(
             state.active_monitor_entity = None;
             state.initialized_camera = None;
             state.auto_connected_this_plug = true;
-            info!("Companion window closed externally");
+            debug!("Companion window closed externally");
         }
     }
 
@@ -548,7 +548,7 @@ fn sync_companion_window(
                 state.active_monitor_entity = None;
                 state.initialized_camera = None;
                 state.auto_connected_this_plug = true;
-                info!("Companion display projection closed");
+                debug!("Companion display projection closed");
                 return;
             }
             CompanionAction::Project(pane) => {
@@ -681,7 +681,7 @@ fn spawn_companion_window(
     state.active_monitor_entity = Some(monitor.entity);
     state.initialized_camera = None;
 
-    info!(
+    debug!(
         "Spawned companion window on {} ({}x{}, pos {:?} -> window pos {:?}, scale {:.2}, primary scale {:.2}) showing {:?}",
         monitor.display_name,
         monitor.physical_width,
