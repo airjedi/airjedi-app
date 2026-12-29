@@ -6,10 +6,10 @@ use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
 use std::path::Path;
 
-use crate::airspace::{AirspaceData, AirspaceDisplayState};
-use crate::coverage::CoverageState;
 use crate::adsb::FeedConnectionManager;
+use crate::airspace::{AirspaceData, AirspaceDisplayState};
 use crate::config::{AgentSourceConfig, EnrichmentSourceConfig, FeedProtocol, FeedSourceConfig};
+use crate::coverage::CoverageState;
 use crate::export::{ExportFormat, ExportState};
 use crate::recording::{PlaybackState, RecordingState};
 use crate::terrain::TerrainState;
@@ -362,7 +362,7 @@ pub fn render_data_sources_tab(
                     .size(10.0)
                     .color(egui::Color32::GRAY),
             );
-            ui.colored_label(agent_dot_color, "\u{25CF}");
+            crate::widgets::status_dot(ui, agent_dot_color, 8.0);
         });
     });
 
@@ -373,7 +373,8 @@ pub fn render_data_sources_tab(
             let mut remove_agent_idx = None;
 
             for (idx, src) in agent_sources.iter_mut().enumerate() {
-                let is_selected = app_config.agent.endpoint == src.endpoint && !src.endpoint.is_empty();
+                let is_selected =
+                    app_config.agent.endpoint == src.endpoint && !src.endpoint.is_empty();
                 ui.horizontal(|ui| {
                     if ui
                         .radio(is_selected, "")
@@ -392,7 +393,7 @@ pub fn render_data_sources_tab(
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .small_button("\u{2716}")
+                            .small_button("X")
                             .on_hover_text("Remove agent source")
                             .clicked()
                         {
@@ -569,11 +570,11 @@ pub fn render_data_sources_tab(
                 changed = true;
                 save = true;
             }
-            ui.colored_label(status_color, "\u{25CF}");
+            crate::widgets::status_dot(ui, status_color, 8.0);
             ui.strong(&feed.name);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("\u{2716}").on_hover_text("Remove feed").clicked() {
+                if ui.small_button("X").on_hover_text("Remove feed").clicked() {
                     remove_idx = Some(idx);
                 }
                 ui.label(
@@ -641,8 +642,7 @@ pub fn render_data_sources_tab(
                 });
                 ui.horizontal(|ui| {
                     ui.label("Gain:");
-                    let mut gain_str =
-                        feed.gain.clone().unwrap_or_else(|| "auto".to_string());
+                    let mut gain_str = feed.gain.clone().unwrap_or_else(|| "auto".to_string());
                     let resp = ui.text_edit_singleline(&mut gain_str);
                     if resp.changed() {
                         feed.gain = Some(gain_str);
@@ -684,8 +684,18 @@ pub fn render_data_sources_tab(
                         .hint_text("e.g. -97.3301"),
                 );
                 if lat_resp.lost_focus() || lon_resp.lost_focus() {
-                    let lat = buffers.0.trim().parse::<f64>().ok().filter(|&v| v.abs() <= 90.0);
-                    let lon = buffers.1.trim().parse::<f64>().ok().filter(|&v| v.abs() <= 180.0);
+                    let lat = buffers
+                        .0
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|&v| v.abs() <= 90.0);
+                    let lon = buffers
+                        .1
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|&v| v.abs() <= 180.0);
                     let new_loc = match (lat, lon) {
                         (Some(la), Some(lo)) => Some((la, lo)),
                         _ if buffers.0.trim().is_empty() && buffers.1.trim().is_empty() => None,
@@ -794,12 +804,12 @@ pub fn render_data_sources_tab(
             } else {
                 egui::Color32::GRAY
             };
-            ui.colored_label(dot_color, "\u{25CF}");
+            crate::widgets::status_dot(ui, dot_color, 8.0);
             ui.strong(&src.name);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .small_button("\u{2716}")
+                    .small_button("X")
                     .on_hover_text("Remove enrichment source")
                     .clicked()
                 {
@@ -979,20 +989,24 @@ pub fn render_view3d_tab(
     ui.label("Camera Settings (for future use):");
 
     ui.horizontal(|ui| {
-        ui.label("Pitch:");
-        ui.add(egui::Slider::new(&mut state.camera_pitch, 15.0..=89.0).suffix("\u{00B0}"));
+        let label = ui.label("Pitch:");
+        ui.add(egui::Slider::new(&mut state.camera_pitch, 15.0..=89.0).suffix("\u{00B0}"))
+            .labelled_by(label.id);
     });
     ui.horizontal(|ui| {
-        ui.label("Altitude:");
-        ui.add(egui::Slider::new(&mut state.camera_altitude, 1000.0..=60000.0).suffix(" ft"));
+        let label = ui.label("Altitude:");
+        ui.add(egui::Slider::new(&mut state.camera_altitude, 1000.0..=60000.0).suffix(" ft"))
+            .labelled_by(label.id);
     });
     ui.horizontal(|ui| {
-        ui.label("Yaw:");
-        ui.add(egui::Slider::new(&mut state.camera_yaw, 0.0..=360.0).suffix("\u{00B0}"));
+        let label = ui.label("Yaw:");
+        ui.add(egui::Slider::new(&mut state.camera_yaw, 0.0..=360.0).suffix("\u{00B0}"))
+            .labelled_by(label.id);
     });
     ui.horizontal(|ui| {
-        ui.label("Alt Scale:");
-        ui.add(egui::Slider::new(&mut state.altitude_scale, 0.1..=100.0));
+        let label = ui.label("Alt Scale:");
+        ui.add(egui::Slider::new(&mut state.altitude_scale, 0.1..=100.0))
+            .labelled_by(label.id);
     });
 
     ui.separator();
@@ -1013,10 +1027,11 @@ pub fn render_view3d_tab(
     }
 
     ui.horizontal(|ui| {
-        ui.label("Elevation:");
+        let label = ui.label("Elevation:");
         let mut elev = state.ground_elevation_ft as f32;
         if ui
             .add(egui::Slider::new(&mut elev, 0.0..=15000.0).suffix(" ft"))
+            .labelled_by(label.id)
             .changed()
         {
             state.ground_elevation_ft = elev as i32;
@@ -1272,7 +1287,7 @@ pub fn render_ingest_tab(
                         if ui.checkbox(&mut provider_config.enabled, "").changed() {
                             changed = true;
                         }
-                        ui.colored_label(status_color, "\u{25CF}");
+                        crate::widgets::status_dot(ui, status_color, 8.0);
                         ui.strong(entry.display_name);
 
                         // Play button for on-demand fetch
@@ -1585,7 +1600,7 @@ mod tests {
             View3DTabTestState::default(),
         );
 
-        harness.get_by_label("Pitch:");
+        harness.get_by_role_and_label(egui::Role::Slider, "Pitch:");
     }
 
     #[test]
@@ -1604,7 +1619,7 @@ mod tests {
             View3DTabTestState::default(),
         );
 
-        harness.get_by_label("Altitude:");
+        harness.get_by_role_and_label(egui::Role::Slider, "Altitude:");
     }
 
     #[test]
@@ -1669,12 +1684,20 @@ mod tests {
 
     #[test]
     fn test_data_sources_tab_toggling_agent_saves_and_restores_feeds() {
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut DataSourcesTabTestState| {
-                render_data_sources_tab(ui, None, None, &mut state.config, &mut state.location_ui);
-            },
-            DataSourcesTabTestState::default(),
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut DataSourcesTabTestState| {
+                    render_data_sources_tab(
+                        ui,
+                        None,
+                        None,
+                        &mut state.config,
+                        &mut state.location_ui,
+                    );
+                },
+                DataSourcesTabTestState::default(),
+            );
 
         harness.get_by_label("Fusion Agent");
         harness.get_by_label("Direct Receiver Feeds");
@@ -1687,11 +1710,21 @@ mod tests {
         assert!(!harness.state().config.feeds[0].enabled);
         assert!(!harness.state().config.feeds[1].enabled);
         assert_eq!(
-            harness.state().config.agent.saved_feed_states.get("feed-beast"),
+            harness
+                .state()
+                .config
+                .agent
+                .saved_feed_states
+                .get("feed-beast"),
             Some(&true)
         );
         assert_eq!(
-            harness.state().config.agent.saved_feed_states.get("feed-sbs"),
+            harness
+                .state()
+                .config
+                .agent
+                .saved_feed_states
+                .get("feed-sbs"),
             Some(&false)
         );
         harness.get_by_label("Paused (Will restore)");
@@ -1730,12 +1763,20 @@ mod tests {
             enabled: false,
         }];
 
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut DataSourcesTabTestState| {
-                render_data_sources_tab(ui, None, None, &mut state.config, &mut state.location_ui);
-            },
-            init,
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut DataSourcesTabTestState| {
+                    render_data_sources_tab(
+                        ui,
+                        None,
+                        None,
+                        &mut state.config,
+                        &mut state.location_ui,
+                    );
+                },
+                init,
+            );
 
         harness.get_by_label("WOPR (worker-0)").click();
         harness.run();

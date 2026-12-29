@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
 
+use rs1090::decode::adsb::ME;
 use rs1090::decode::bds::bds05::Source;
 use rs1090::decode::bds::bds09::AirborneVelocitySubType;
 use rs1090::decode::bds::bds61::EmergencyState;
-use rs1090::decode::adsb::ME;
-use rs1090::decode::cpr::{AircraftState, Position, decode_position, update_global_reference};
-use rs1090::decode::{DF, FlightStatus, ICAO, Message};
+use rs1090::decode::cpr::{decode_position, update_global_reference, AircraftState, Position};
+use rs1090::decode::{FlightStatus, Message, DF, ICAO};
 
+use super::rs1090_mapping;
+use super::{decorate_messages, Decoder, ObservationClock};
 use crate::framing::{Frame, FrameType};
 use crate::protocol::{AircraftMessage, Icao, MessagePayload};
-use super::{decorate_messages, Decoder, ObservationClock};
-use super::rs1090_mapping;
 use chrono::{DateTime, Utc};
 
 /// Evict decoder per-ICAO state after this much inactivity so long-running
@@ -351,7 +351,11 @@ impl Rs1090Decoder {
                 }]
             }
             ME::BDS05 { inner, .. } => {
-                let altitude_gnss = if inner.source == Source::Gnss { inner.alt } else { None };
+                let altitude_gnss = if inner.source == Source::Gnss {
+                    inner.alt
+                } else {
+                    None
+                };
 
                 match (inner.latitude, inner.longitude) {
                     (Some(lat), Some(lon)) => {
@@ -389,35 +393,33 @@ impl Rs1090Decoder {
                     }
                 }
             }
-            ME::BDS06 { inner, .. } => {
-                match (inner.latitude, inner.longitude) {
-                    (Some(lat), Some(lon)) => {
-                        vec![AircraftMessage {
-                            icao,
-                            signal_level,
-                            payload: MessagePayload::Position {
-                                latitude: lat,
-                                longitude: lon,
-                                altitude: None,
-                                ground_speed: inner.groundspeed.map(f64::from),
-                                track: inner.track,
-                                is_on_ground: Some(true),
-                                altitude_gnss: None,
-                            },
-                        }]
-                    }
-                    _ => vec![],
+            ME::BDS06 { inner, .. } => match (inner.latitude, inner.longitude) {
+                (Some(lat), Some(lon)) => {
+                    vec![AircraftMessage {
+                        icao,
+                        signal_level,
+                        payload: MessagePayload::Position {
+                            latitude: lat,
+                            longitude: lon,
+                            altitude: None,
+                            ground_speed: inner.groundspeed.map(f64::from),
+                            track: inner.track,
+                            is_on_ground: Some(true),
+                            altitude_gnss: None,
+                        },
+                    }]
                 }
-            }
-            ME::BDS09(velocity) => {
-                match &velocity.velocity {
-                    AirborneVelocitySubType::GroundSpeedDecoding(gs) => {
+                _ => vec![],
+            },
+            ME::BDS09(velocity) => match &velocity.velocity {
+                AirborneVelocitySubType::GroundSpeedDecoding(gs) => {
+                    if let (Some(speed), Some(track)) = (gs.groundspeed, gs.track) {
                         vec![AircraftMessage {
                             icao,
                             signal_level,
                             payload: MessagePayload::Velocity {
-                                speed: gs.groundspeed,
-                                track: gs.track,
+                                speed,
+                                track,
                                 vertical_rate: velocity.vertical_rate.map(i32::from),
                                 is_on_ground: Some(false),
                                 heading: None,
@@ -426,54 +428,56 @@ impl Rs1090Decoder {
                                 track_angle_rate: None,
                             },
                         }]
+                    } else {
+                        vec![]
                     }
-                    AirborneVelocitySubType::AirspeedSubsonic(asp) => {
-                        let heading = asp.heading.map(f64::from);
-                        let airspeed = asp.airspeed.map(f64::from);
-                        if let (Some(hdg), Some(aspd)) = (heading, airspeed) {
-                            vec![AircraftMessage {
-                                icao,
-                                signal_level,
-                                payload: MessagePayload::Velocity {
-                                    speed: aspd,
-                                    track: hdg,
-                                    vertical_rate: velocity.vertical_rate.map(i32::from),
-                                    is_on_ground: Some(false),
-                                    heading: Some(hdg),
-                                    airspeed: Some(aspd),
-                                    roll_angle: None,
-                                    track_angle_rate: None,
-                                },
-                            }]
-                        } else {
-                            vec![]
-                        }
-                    }
-                    AirborneVelocitySubType::AirspeedSupersonic(asp) => {
-                        let heading = asp.heading.map(f64::from);
-                        let airspeed = asp.airspeed.map(f64::from);
-                        if let (Some(hdg), Some(aspd)) = (heading, airspeed) {
-                            vec![AircraftMessage {
-                                icao,
-                                signal_level,
-                                payload: MessagePayload::Velocity {
-                                    speed: aspd,
-                                    track: hdg,
-                                    vertical_rate: velocity.vertical_rate.map(i32::from),
-                                    is_on_ground: Some(false),
-                                    heading: Some(hdg),
-                                    airspeed: Some(aspd),
-                                    roll_angle: None,
-                                    track_angle_rate: None,
-                                },
-                            }]
-                        } else {
-                            vec![]
-                        }
-                    }
-                    _ => vec![],
                 }
-            }
+                AirborneVelocitySubType::AirspeedSubsonic(asp) => {
+                    let heading = asp.heading.map(f64::from);
+                    let airspeed = asp.airspeed.map(f64::from);
+                    if let (Some(hdg), Some(aspd)) = (heading, airspeed) {
+                        vec![AircraftMessage {
+                            icao,
+                            signal_level,
+                            payload: MessagePayload::Velocity {
+                                speed: aspd,
+                                track: hdg,
+                                vertical_rate: velocity.vertical_rate.map(i32::from),
+                                is_on_ground: Some(false),
+                                heading: Some(hdg),
+                                airspeed: Some(aspd),
+                                roll_angle: None,
+                                track_angle_rate: None,
+                            },
+                        }]
+                    } else {
+                        vec![]
+                    }
+                }
+                AirborneVelocitySubType::AirspeedSupersonic(asp) => {
+                    let heading = asp.heading.map(f64::from);
+                    let airspeed = asp.airspeed.map(f64::from);
+                    if let (Some(hdg), Some(aspd)) = (heading, airspeed) {
+                        vec![AircraftMessage {
+                            icao,
+                            signal_level,
+                            payload: MessagePayload::Velocity {
+                                speed: aspd,
+                                track: hdg,
+                                vertical_rate: velocity.vertical_rate.map(i32::from),
+                                is_on_ground: Some(false),
+                                heading: Some(hdg),
+                                airspeed: Some(aspd),
+                                roll_angle: None,
+                                track_angle_rate: None,
+                            },
+                        }]
+                    } else {
+                        vec![]
+                    }
+                }
+                _ => vec![],
+            },
             ME::BDS61(status) => {
                 vec![AircraftMessage {
                     icao,
@@ -482,10 +486,7 @@ impl Rs1090Decoder {
                         altitude: None,
                         squawk: Some(format!("{:04o}", status.squawk.0)),
                         alert: None,
-                        emergency: Some(!matches!(
-                            status.emergency_state,
-                            EmergencyState::None
-                        )),
+                        emergency: Some(!matches!(status.emergency_state, EmergencyState::None)),
                         spi: None,
                         is_on_ground: None,
                     },
@@ -539,9 +540,12 @@ impl Rs1090Decoder {
         }
 
         // Fall back to native BDS heuristic when rs1090 found nothing beyond callsign
-        let has_velocity = msgs.iter().any(|m| matches!(m.payload, MessagePayload::Velocity { .. }));
+        let has_velocity = msgs
+            .iter()
+            .any(|m| matches!(m.payload, MessagePayload::Velocity { .. }));
         if !has_velocity && raw_mb.len() >= 7 {
-            if let Some(msg) = crate::protocol::beast::modes::decode_bds(raw_mb, icao, signal_level) {
+            if let Some(msg) = crate::protocol::beast::modes::decode_bds(raw_mb, icao, signal_level)
+            {
                 msgs.push(msg);
             }
         }
@@ -562,7 +566,10 @@ impl Decoder for Rs1090Decoder {
         frame: &Frame,
         receipt_time: DateTime<Utc>,
     ) -> Vec<super::DecodedMessage> {
-        if !matches!(frame.frame_type, FrameType::ModeSShort | FrameType::ModeSLong) {
+        if !matches!(
+            frame.frame_type,
+            FrameType::ModeSShort | FrameType::ModeSLong
+        ) {
             return vec![];
         }
         self.maybe_prune_stale(receipt_time);
@@ -589,7 +596,7 @@ impl Decoder for Rs1090Decoder {
     }
 }
 
-use rs1090::decode::bds::{DecodedBds, bds20};
+use rs1090::decode::bds::{bds20, DecodedBds};
 use rs1090::decode::commb::{DF20DataSelector, DF21DataSelector};
 
 trait CommBFields {
@@ -604,11 +611,21 @@ impl CommBFields for DF20DataSelector {
 
     fn decoded_bds(&self) -> Vec<DecodedBds> {
         let mut result = Vec::new();
-        if let Some(ref v) = self.bds50 { result.push(DecodedBds::Bds50(v.clone())); }
-        if let Some(ref v) = self.bds60 { result.push(DecodedBds::Bds60(v.clone())); }
-        if let Some(ref v) = self.bds40 { result.push(DecodedBds::Bds40(v.clone())); }
-        if let Some(ref v) = self.bds44 { result.push(DecodedBds::Bds44(v.clone())); }
-        if let Some(ref v) = self.bds45 { result.push(DecodedBds::Bds45(v.clone())); }
+        if let Some(ref v) = self.bds50 {
+            result.push(DecodedBds::Bds50(v.clone()));
+        }
+        if let Some(ref v) = self.bds60 {
+            result.push(DecodedBds::Bds60(v.clone()));
+        }
+        if let Some(ref v) = self.bds40 {
+            result.push(DecodedBds::Bds40(v.clone()));
+        }
+        if let Some(ref v) = self.bds44 {
+            result.push(DecodedBds::Bds44(v.clone()));
+        }
+        if let Some(ref v) = self.bds45 {
+            result.push(DecodedBds::Bds45(v.clone()));
+        }
         result
     }
 }
@@ -620,11 +637,21 @@ impl CommBFields for DF21DataSelector {
 
     fn decoded_bds(&self) -> Vec<DecodedBds> {
         let mut result = Vec::new();
-        if let Some(ref v) = self.bds50 { result.push(DecodedBds::Bds50(v.clone())); }
-        if let Some(ref v) = self.bds60 { result.push(DecodedBds::Bds60(v.clone())); }
-        if let Some(ref v) = self.bds40 { result.push(DecodedBds::Bds40(v.clone())); }
-        if let Some(ref v) = self.bds44 { result.push(DecodedBds::Bds44(v.clone())); }
-        if let Some(ref v) = self.bds45 { result.push(DecodedBds::Bds45(v.clone())); }
+        if let Some(ref v) = self.bds50 {
+            result.push(DecodedBds::Bds50(v.clone()));
+        }
+        if let Some(ref v) = self.bds60 {
+            result.push(DecodedBds::Bds60(v.clone()));
+        }
+        if let Some(ref v) = self.bds40 {
+            result.push(DecodedBds::Bds40(v.clone()));
+        }
+        if let Some(ref v) = self.bds44 {
+            result.push(DecodedBds::Bds44(v.clone()));
+        }
+        if let Some(ref v) = self.bds45 {
+            result.push(DecodedBds::Bds45(v.clone()));
+        }
         result
     }
 }

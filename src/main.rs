@@ -4,9 +4,9 @@ use bevy::{
     light::SunDisk,
     prelude::*,
 };
-use tiles::*;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
+use tiles::*;
 
 mod adsb;
 mod aircraft;
@@ -29,6 +29,8 @@ mod dock;
 mod export;
 mod fusion_integration;
 mod geo;
+#[cfg(test)]
+mod history_acceptance;
 mod hud;
 mod input;
 mod inspector;
@@ -54,8 +56,6 @@ mod view3d;
 mod weather;
 pub(crate) mod widgets;
 mod zoom;
-#[cfg(test)]
-mod history_acceptance;
 
 // Re-export core types so crate::Aircraft, crate::MapState, crate::ZoomState
 // continue to resolve throughout the codebase.
@@ -215,11 +215,7 @@ fn main() {
         view3d::View3DPlugin,
         adsb::AdsbPlugin,
     ))
-    .add_plugins((
-        bevy_obj::ObjPlugin,
-        bevy_inspector_egui::DefaultInspectorConfigPlugin,
-        data_ingest::DataIngestPlugin,
-    ))
+    .add_plugins((bevy_obj::ObjPlugin, data_ingest::DataIngestPlugin))
     .insert_resource(ClearColor(Color::srgb(
         20.0 / 255.0,
         21.0 / 255.0,

@@ -218,7 +218,10 @@ pub trait Aesthetix {
                 panel_fill: self.bg_primary_color_visuals(),
                 faint_bg_color: self.bg_secondary_color_visuals(),
                 extreme_bg_color: self.bg_triage_color_visuals(),
-                code_bg_color: self.bg_auxiliary_color_visuals(),
+                code: egui::CodeVisuals {
+                    bg_color: self.bg_auxiliary_color_visuals(),
+                    ..Default::default()
+                },
                 warn_fg_color: self.fg_warn_text_color_visuals(),
                 error_fg_color: self.fg_error_text_color_visuals(),
                 window_corner_radius: egui::CornerRadius::same(self.rounding_visuals()),

@@ -6,6 +6,17 @@ pub enum GradientDirection {
     Horizontal,
 }
 
+/// Draw a small filled status dot.
+///
+/// Painted as a circle instead of a `U+25CF` glyph so it renders identically
+/// regardless of which fonts are installed (kittest harnesses use the egui
+/// defaults, which do not include that codepoint).
+pub fn status_dot(ui: &mut egui::Ui, color: egui::Color32, diameter: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(diameter, diameter), egui::Sense::hover());
+    ui.painter()
+        .circle_filled(rect.center(), diameter / 2.0, color);
+}
+
 /// Paint a horizontal gradient with rounded top corners using a fan mesh.
 pub fn paint_horizontal_gradient_rounded_top(
     painter: &egui::Painter,

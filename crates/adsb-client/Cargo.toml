@@ -54,8 +54,8 @@ tokio-util = "0.7"
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 thiserror = "2"
-rs1090 = { version = "0.8", optional = true }
-desperado = { version = "0.5", optional = true }
+rs1090 = { version = "0.9", optional = true }
+desperado = { version = "0.6", optional = true }
 
 [dev-dependencies]
 # Correlated ingest fixtures are stored gzipped to stay git-light; the

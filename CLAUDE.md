@@ -47,7 +47,7 @@ Single-context layout: one `CONTEXT.md` at the repo root, ADRs in `docs/adr/`. S
 
 ## Project Overview
 
-AirJedi is an aircraft map tracker built with the Bevy 0.19 game engine and an integrated tile rendering system. The application displays aircraft positions on an interactive slippy map (OpenStreetMap-based) with pan, zoom, 2D/3D view modes, and real-time position tracking capabilities.
+AirJedi is an aircraft map tracker built with the Bevy 0.20 game engine and an integrated tile rendering system. The application displays aircraft positions on an interactive slippy map (OpenStreetMap-based) with pan, zoom, 2D/3D view modes, and real-time position tracking capabilities.
 
 ## Build and Run Commands
 
@@ -139,7 +139,7 @@ The application uses Bevy's ECS architecture with a plugin-based modular design.
 | `src/toolbar.rs` | Top toolbar rendering |
 | `src/statusbar.rs` | Bottom status bar (connection, zoom, coordinates) |
 | `src/keyboard.rs` | Keyboard shortcuts and help overlay |
-| `src/inspector.rs` | `bevy-inspector-egui` integration |
+| `src/inspector.rs` | Typed in-tree inspector pane (replaces `bevy-inspector-egui`) |
 | `src/debug_panel.rs` | FPS, frame time, entity count diagnostics |
 | `src/render_layers.rs` | `RenderCategory` constants for layer separation |
 | `src/paths.rs` | Bundle-aware path resolution (dev vs macOS .app) |
@@ -204,9 +204,9 @@ Systems that modify `MapState::zoom_level` in 3D mode run in `ZoomSet::Change`. 
 
 Key dependencies (see `Cargo.toml` for full list):
 
-- `bevy = "0.19"` with `jpeg` feature: Game engine
-- `bevy_egui = "0.40"` + `bevy-inspector-egui = "0.37"`: egui UI integration and entity inspector
-- `bevy_obj = "0.19"`: OBJ model loading
+- `bevy = "0.20"` with `jpeg` feature: Game engine
+- `bevy_egui = "0.43"`: egui UI integration; the entity inspector is now an in-tree typed pane in `src/inspector.rs`
+- `bevy_obj = "0.20"`: OBJ model loading
 - `bevy_brp_extras = "0.20"` (optional `brp` feature, default on): BRP extras for remote inspection, screenshots, input simulation
 - `adsb-client`: Local crate for ADS-B protocol parsing (SBS-1 and BEAST binary)
 - `tokio`: Async runtime for ADS-B network connections
@@ -458,7 +458,7 @@ The integrated tile system in `src/tiles/` has several interacting subsystems. R
 
 ### Critical: Mesh Types
 
-- **3D tiles**: `Plane3d` (natively in XZ plane, faces +Y). No rotation needed. Do NOT use `Rectangle` + rotation - produces degenerate AABB in Bevy 0.19.
+- **3D tiles**: `Plane3d` (natively in XZ plane, faces +Y). No rotation needed. Do NOT use `Rectangle` + rotation - produces degenerate AABB in Bevy 0.20.
 - **2D tiles**: `Rectangle` (natively in XY plane, faces -Z). No rotation needed.
 - Per-zoom mesh handles are pre-built at startup with 0.1% overlap to prevent seams.
 - All tile entities have `NoFrustumCulling` (Plane3d has zero Y extent in its AABB).

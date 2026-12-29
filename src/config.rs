@@ -147,10 +147,6 @@ pub struct AppConfig {
     pub companion_display: CompanionDisplayConfig,
 }
 
-fn default_companion_edid() -> Option<String> {
-    Some("48f4:5211".to_string())
-}
-
 fn default_companion_scale() -> f32 {
     1.75
 }
@@ -185,7 +181,12 @@ pub struct CompanionDisplayConfig {
     #[serde(default)]
     pub mode: CompanionProjectionMode,
     /// Preferred target monitor EDID `vendor:product` hex string (e.g. `"48f4:5211"`).
-    #[serde(default = "default_companion_edid")]
+    ///
+    /// `None` means auto-select the first secondary display. Keep the default
+    /// `None`: a hardcoded default EDID would resurrect a stale device ID when
+    /// the user selects "Auto" (which serializes as an omitted key) and the
+    /// config is reloaded.
+    #[serde(default)]
     pub target_edid: Option<String>,
     /// Optional fallback monitor name substring when EDID is unavailable.
     #[serde(default)]
@@ -206,7 +207,7 @@ impl Default for CompanionDisplayConfig {
         Self {
             auto_connect: true,
             mode: CompanionProjectionMode::Move,
-            target_edid: default_companion_edid(),
+            target_edid: None,
             target_name: None,
             ui_scale: default_companion_scale(),
             projected_pane: None,
@@ -923,6 +924,40 @@ impl SettingsUiState {
     }
 }
 
+/// Whether a connected monitor is the one the user pinned in config.
+fn monitor_matches_config(
+    mon: &crate::companion_display::DetectedMonitor,
+    cfg: &CompanionDisplayConfig,
+) -> bool {
+    match (&cfg.target_edid, &cfg.target_name) {
+        (Some(edid), _) => mon.edid_key.as_deref() == Some(edid.as_str()),
+        (None, Some(name)) => &mon.display_name == name,
+        (None, None) => false,
+    }
+}
+
+/// Human-readable label for a connected monitor in the target-display picker.
+fn monitor_choice_label(
+    mon: &crate::companion_display::DetectedMonitor,
+    state: &crate::companion_display::CompanionDisplayState,
+) -> String {
+    let mut label = format!(
+        "{} ({}x{}",
+        mon.display_name, mon.physical_width, mon.physical_height
+    );
+    if (mon.scale_factor - 1.0).abs() > 0.01 {
+        label.push_str(&format!(" @{:.0}x", mon.scale_factor));
+    }
+    if let Some(ref edid) = mon.edid_key {
+        label.push_str(&format!(", EDID {}", edid));
+    }
+    label.push(')');
+    if state.matched_monitor.as_ref().map(|m| m.entity) == Some(mon.entity) {
+        label.push_str(" — current");
+    }
+    label
+}
+
 /// Renders the settings pane content into a bare `&mut egui::Ui`.
 /// This is used by the docking system (egui_tiles) to render settings
 /// content inside a managed pane, without the SidePanel wrapper.
@@ -1084,57 +1119,48 @@ pub fn render_settings_pane_content(
             );
             ui.add_space(6.0);
 
-            // Target monitor picker
+            // Target monitor picker. Options are derived live from the connected
+            // displays so a device that is no longer attached can never be picked.
             ui.horizontal(|ui| {
                 ui.label("Target Display:");
-                let current_label = match (&cd.target_edid, &cd.target_name) {
-                    (Some(edid), _) => format!("EDID {}", edid),
-                    (None, Some(name)) => name.clone(),
-                    (None, None) => "Auto (first secondary)".to_string(),
+                let current_label = if cd.target_edid.is_none() && cd.target_name.is_none() {
+                    "Auto (first secondary display)".to_string()
+                } else {
+                    companion
+                        .available_monitors
+                        .iter()
+                        .find(|mon| monitor_matches_config(mon, cd))
+                        .map(|mon| monitor_choice_label(mon, companion))
+                        .unwrap_or_else(|| match (&cd.target_edid, &cd.target_name) {
+                            (Some(edid), _) => format!("EDID {} (disconnected)", edid),
+                            (None, Some(name)) => format!("{} (disconnected)", name),
+                            (None, None) => "Auto (first secondary display)".to_string(),
+                        })
                 };
                 egui::ComboBox::from_id_salt("companion_target_display")
                     .selected_text(current_label)
                     .show_ui(ui, |ui| {
+                        let auto_selected = cd.target_edid.is_none() && cd.target_name.is_none();
                         if ui
-                            .selectable_label(
-                                cd.target_edid.as_deref() == Some("48f4:5211"),
-                                "Tobenone Mini Display (EDID 48f4:5211)",
-                            )
-                            .clicked()
-                        {
-                            cd.target_edid = Some("48f4:5211".to_string());
-                            cd.target_name = None;
-                            changed = true;
-                        }
-                        if ui
-                            .selectable_label(
-                                cd.target_edid.is_none() && cd.target_name.is_none(),
-                                "Auto (first secondary display)",
-                            )
+                            .selectable_label(auto_selected, "Auto (first secondary display)")
                             .clicked()
                         {
                             cd.target_edid = None;
                             cd.target_name = None;
                             changed = true;
                         }
-                        for mon in &companion.available_monitors {
-                            if mon.is_primary {
-                                continue;
-                            }
-                            let label = if let Some(ref edid) = mon.edid_key {
-                                format!(
-                                    "{} ({}x{}, EDID {})",
-                                    mon.display_name, mon.physical_width, mon.physical_height, edid
-                                )
-                            } else {
-                                format!(
-                                    "{} ({}x{})",
-                                    mon.display_name, mon.physical_width, mon.physical_height
-                                )
-                            };
-                            let selected = mon.edid_key.is_some()
-                                && cd.target_edid == mon.edid_key;
-                            if ui.selectable_label(selected, label).clicked() {
+
+                        let secondaries: Vec<_> = companion
+                            .available_monitors
+                            .iter()
+                            .filter(|mon| !mon.is_primary)
+                            .collect();
+                        for mon in &secondaries {
+                            let selected = monitor_matches_config(mon, cd);
+                            if ui
+                                .selectable_label(selected, monitor_choice_label(mon, companion))
+                                .clicked()
+                            {
                                 if let Some(ref edid) = mon.edid_key {
                                     cd.target_edid = Some(edid.clone());
                                     cd.target_name = None;
@@ -1144,6 +1170,13 @@ pub fn render_settings_pane_content(
                                 }
                                 changed = true;
                             }
+                        }
+                        if secondaries.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No secondary displays connected")
+                                    .size(11.0)
+                                    .color(egui::Color32::GRAY),
+                            );
                         }
                     });
             });
@@ -1449,6 +1482,115 @@ mod enrichment_source_config_tests {
 
         let config: AppConfig = toml::from_str(toml_str).expect("should deserialize");
         assert!(config.enrichment_sources.is_empty());
+    }
+
+    #[test]
+    fn companion_auto_selection_survives_omitted_edid_key() {
+        // Selecting "Auto" serializes `target_edid: None`, which TOML omits.
+        // Reloading must stay in auto mode instead of resurrecting a stale
+        // device EDID from a serde default.
+        let toml_str = r#"
+            [map]
+            default_latitude = 37.6872
+            default_longitude = -97.3301
+            default_zoom = 10
+            basemap_style = "CartoDark"
+
+            [companion_display]
+            auto_connect = true
+            mode = "Move"
+            ui_scale = 3.0
+            show_header = true
+        "#;
+
+        let config: AppConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(config.companion_display.target_edid, None);
+        assert_eq!(config.companion_display.target_name, None);
+    }
+
+    #[test]
+    fn companion_config_none_edid_round_trips() {
+        let config = AppConfig::default();
+        assert_eq!(config.companion_display.target_edid, None);
+        let serialized = toml::to_string(&config).expect("serialize config");
+        let reloaded: AppConfig = toml::from_str(&serialized).expect("deserialize config");
+        assert_eq!(reloaded.companion_display.target_edid, None);
+    }
+
+    fn test_monitor(
+        id: u64,
+        name: &str,
+        w: u32,
+        h: u32,
+        scale: f64,
+        edid: Option<&str>,
+    ) -> crate::companion_display::DetectedMonitor {
+        crate::companion_display::DetectedMonitor {
+            entity: Entity::from_bits(id),
+            display_name: name.to_string(),
+            physical_width: w,
+            physical_height: h,
+            physical_position: IVec2::ZERO,
+            scale_factor: scale,
+            is_primary: false,
+            edid_key: edid.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn target_picker_matches_pinned_edid() {
+        let mon = test_monitor(7, "JRP7007", 1920, 1080, 2.0, Some("2a50:7007"));
+        let pinned = CompanionDisplayConfig {
+            target_edid: Some("2a50:7007".to_string()),
+            ..Default::default()
+        };
+        assert!(monitor_matches_config(&mon, &pinned));
+
+        let other = CompanionDisplayConfig {
+            target_edid: Some("48f4:5211".to_string()),
+            ..Default::default()
+        };
+        assert!(!monitor_matches_config(&mon, &other));
+
+        // Auto mode never highlights a specific entry.
+        assert!(!monitor_matches_config(
+            &mon,
+            &CompanionDisplayConfig::default()
+        ));
+    }
+
+    #[test]
+    fn target_picker_matches_by_name_when_display_has_no_edid() {
+        let mon = test_monitor(8, "Portable Panel", 1920, 1080, 1.0, None);
+        let by_name = CompanionDisplayConfig {
+            target_edid: None,
+            target_name: Some("Portable Panel".to_string()),
+            ..Default::default()
+        };
+        assert!(monitor_matches_config(&mon, &by_name));
+    }
+
+    #[test]
+    fn target_picker_label_describes_display() {
+        let mon = test_monitor(9, "JRP7007", 1920, 1080, 2.0, Some("2a50:7007"));
+        let state = crate::companion_display::CompanionDisplayState::default();
+        let label = monitor_choice_label(&mon, &state);
+        assert!(label.contains("JRP7007"), "label was {label}");
+        assert!(label.contains("1920x1080"), "label was {label}");
+        assert!(label.contains("@2x"), "label was {label}");
+        assert!(label.contains("EDID 2a50:7007"), "label was {label}");
+        assert!(!label.contains("current"), "label was {label}");
+    }
+
+    #[test]
+    fn target_picker_label_marks_current_display() {
+        let mon = test_monitor(10, "JRP7007", 1920, 1080, 1.0, None);
+        let mut state = crate::companion_display::CompanionDisplayState::default();
+        state.matched_monitor = Some(mon.clone());
+        let label = monitor_choice_label(&mon, &state);
+        assert!(label.ends_with("— current"), "label was {label}");
+        // A 1x display should not print a redundant @1x.
+        assert!(!label.contains("@1x"), "label was {label}");
     }
 
     #[test]

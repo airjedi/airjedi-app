@@ -11,7 +11,7 @@ pub use crate::theme::WidgetTheme;
 
 pub use effects::{
     arc_points, lerp_color, paint_arc, paint_gradient_rect, paint_multi_gradient_rect,
-    paint_thick_arc, GradientDirection,
+    paint_thick_arc, status_dot, GradientDirection,
 };
 
 pub use card::Card;

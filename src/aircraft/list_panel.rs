@@ -3,8 +3,8 @@ use bevy_egui::{egui, EguiContexts};
 
 use super::altitude::{format_altitude, format_altitude_with_indicator};
 use super::history_chart::{render_history_charts, HistoryChartActions, HistoryChartState};
-use super::typeinfo::AircraftTypeInfo;
 use super::staleness::{aircraft_age_secs, format_last_seen};
+use super::typeinfo::AircraftTypeInfo;
 use super::{CameraFollowState, DetailPanelState, SessionClock, TrailHistory};
 use crate::adsb::enrichment::PositionSource;
 use crate::geo::{haversine_distance_nm, CoordinateConverter};
@@ -244,7 +244,8 @@ pub fn update_aircraft_display_list(
                 }
             }
 
-            let has_recent_roll = a.roll_last_seen
+            let has_recent_roll = a
+                .roll_last_seen
                 .map(|t| (chrono::Utc::now() - t).num_seconds() < 30)
                 .unwrap_or(false);
 
@@ -357,7 +358,12 @@ pub fn render_aircraft_list_panel(
     map_state: Res<MapState>,
     app_config: Res<crate::config::AppConfig>,
     clock: Res<SessionClock>,
-    aircraft_query: Query<(&crate::Aircraft, &TrailHistory, Option<&AircraftTypeInfo>, Option<&super::components::FusionDiagnostics>)>,
+    aircraft_query: Query<(
+        &crate::Aircraft,
+        &TrailHistory,
+        Option<&AircraftTypeInfo>,
+        Option<&super::components::FusionDiagnostics>,
+    )>,
     theme: Res<AppTheme>,
     mut history_chart: ResMut<HistoryChartState>,
     mut history_actions: ResMut<HistoryChartActions>,
@@ -621,14 +627,17 @@ pub fn render_aircraft_list_panel(
                             .as_deref()
                             .or(aircraft.callsign.as_deref().map(|s| s.trim()))
                             .unwrap_or(&aircraft.icao);
-                        let has_better_id = aircraft.registration.is_some()
-                            || aircraft.callsign.is_some();
+                        let has_better_id =
+                            aircraft.registration.is_some() || aircraft.callsign.is_some();
 
                         let mut card = Card::new(&wt).header(id_label);
                         if aircraft.altitude.is_some() {
                             card = card.gradient_header(
                                 egui::Color32::from_rgba_unmultiplied(
-                                    alt_color.r(), alt_color.g(), alt_color.b(), 140,
+                                    alt_color.r(),
+                                    alt_color.g(),
+                                    alt_color.b(),
+                                    140,
                                 ),
                                 egui::Color32::TRANSPARENT,
                             );
@@ -643,11 +652,7 @@ pub fn render_aircraft_list_panel(
                             // Row 1: Status + ICAO hex + Altitude + Follow button
                             ui.horizontal(|ui| {
                                 // Status indicator
-                                ui.label(
-                                    egui::RichText::new("\u{25CF}")
-                                        .color(status_active)
-                                        .size(13.0),
-                                );
+                                crate::widgets::status_dot(ui, status_active, 10.0);
 
                                 if aircraft.is_military {
                                     ui.label(
@@ -779,10 +784,14 @@ pub fn render_aircraft_list_panel(
                                         (egui::Color32::from_rgb(150, 150, 150), "\u{2500}")
                                     };
                                     ui.label(
-                                        egui::RichText::new(format!("{} {}ft/min", vr_symbol, vr.abs()))
-                                            .color(vr_color)
-                                            .size(10.0)
-                                            .monospace(),
+                                        egui::RichText::new(format!(
+                                            "{} {}ft/min",
+                                            vr_symbol,
+                                            vr.abs()
+                                        ))
+                                        .color(vr_color)
+                                        .size(10.0)
+                                        .monospace(),
                                     );
                                 }
 
@@ -848,7 +857,12 @@ pub fn render_aircraft_list_pane_content(
     display_list: &AircraftDisplayList,
     app_config: &crate::config::AppConfig,
     clock: &SessionClock,
-    aircraft_query: &Query<(&crate::Aircraft, &TrailHistory, Option<&AircraftTypeInfo>, Option<&crate::aircraft::components::FusionDiagnostics>)>,
+    aircraft_query: &Query<(
+        &crate::Aircraft,
+        &TrailHistory,
+        Option<&AircraftTypeInfo>,
+        Option<&crate::aircraft::components::FusionDiagnostics>,
+    )>,
     theme: &AppTheme,
     history_chart: &mut HistoryChartState,
     history_actions: &mut HistoryChartActions,
@@ -998,7 +1012,11 @@ pub fn render_aircraft_list_pane_content(
                 ui.add_space(4.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Source:").color(header_color).size(10.0));
+                    ui.label(
+                        egui::RichText::new("Source:")
+                            .color(header_color)
+                            .size(10.0),
+                    );
                     egui::ComboBox::from_id_salt("position_source_filter_pane")
                         .selected_text(list_state.filters.position_source.label())
                         .show_ui(ui, |ui| {
@@ -1061,14 +1079,16 @@ pub fn render_aircraft_list_pane_content(
                     .as_deref()
                     .or(aircraft.callsign.as_deref().map(|s| s.trim()))
                     .unwrap_or(&aircraft.icao);
-                let has_better_id = aircraft.registration.is_some()
-                    || aircraft.callsign.is_some();
+                let has_better_id = aircraft.registration.is_some() || aircraft.callsign.is_some();
 
                 let mut card = Card::new(&wt).header(id_label);
                 if aircraft.altitude.is_some() {
                     card = card.gradient_header(
                         egui::Color32::from_rgba_unmultiplied(
-                            alt_color.r(), alt_color.g(), alt_color.b(), 140,
+                            alt_color.r(),
+                            alt_color.g(),
+                            alt_color.b(),
+                            140,
                         ),
                         egui::Color32::TRANSPARENT,
                     );
@@ -1083,11 +1103,7 @@ pub fn render_aircraft_list_pane_content(
                     // Row 1: Status + ICAO hex + Altitude + Follow button
                     ui.horizontal(|ui| {
                         // Status indicator
-                        ui.label(
-                            egui::RichText::new("\u{25CF}")
-                                .color(status_active)
-                                .size(13.0),
-                        );
+                        crate::widgets::status_dot(ui, status_active, 10.0);
 
                         if aircraft.is_military {
                             ui.label(
@@ -1262,8 +1278,9 @@ pub fn render_aircraft_list_pane_content(
                         list_state.selected_icao = None;
                     } else {
                         list_state.selected_icao = Some(aircraft.icao.clone());
-                        if let Some((live, _, _, _)) =
-                            aircraft_query.iter().find(|(a, _, _, _)| a.icao == aircraft.icao)
+                        if let Some((live, _, _, _)) = aircraft_query
+                            .iter()
+                            .find(|(a, _, _, _)| a.icao == aircraft.icao)
                         {
                             pan_to_target.target = Some((live.latitude, live.longitude));
                         }
@@ -1283,7 +1300,12 @@ fn render_inline_detail(
     follow_state: &mut CameraFollowState,
     app_config: &crate::config::AppConfig,
     clock: &SessionClock,
-    aircraft_query: &Query<(&crate::Aircraft, &TrailHistory, Option<&AircraftTypeInfo>, Option<&crate::aircraft::components::FusionDiagnostics>)>,
+    aircraft_query: &Query<(
+        &crate::Aircraft,
+        &TrailHistory,
+        Option<&AircraftTypeInfo>,
+        Option<&crate::aircraft::components::FusionDiagnostics>,
+    )>,
     theme: &AppTheme,
     history_chart: &mut HistoryChartState,
     history_actions: &mut HistoryChartActions,
@@ -1340,7 +1362,9 @@ fn render_inline_detail(
                             .accent_left(wt.accent, 3.0)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Pos").color(wt.text_dim).size(10.0));
+                                    ui.label(
+                                        egui::RichText::new("Pos").color(wt.text_dim).size(10.0),
+                                    );
                                     ui.label(
                                         egui::RichText::new(format!(
                                             "{:.4}, {:.4}",
@@ -1396,7 +1420,11 @@ fn render_inline_detail(
                                         );
                                         if let Some(pair) = chunk.get(1) {
                                             ui.add_space(12.0);
-                                            ui.label(egui::RichText::new(pair.0).color(wt.text_dim).size(10.0));
+                                            ui.label(
+                                                egui::RichText::new(pair.0)
+                                                    .color(wt.text_dim)
+                                                    .size(10.0),
+                                            );
                                             ui.label(
                                                 egui::RichText::new(&pair.1)
                                                     .color(pair.2)
@@ -1415,49 +1443,76 @@ fn render_inline_detail(
                                 .accent_left(wt.border, 2.0)
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new("Filter").color(wt.text_dim).size(10.0));
+                                        ui.label(
+                                            egui::RichText::new("Filter")
+                                                .color(wt.text_dim)
+                                                .size(10.0),
+                                        );
                                         ui.label(
                                             egui::RichText::new(diag.filter_type)
                                                 .color(wt.accent)
                                                 .size(10.0)
                                                 .monospace(),
                                         );
-                                        if let (Some(probs), Some(dominant)) = (&diag.mode_probabilities, diag.dominant_mode) {
+                                        if let (Some(probs), Some(dominant)) =
+                                            (&diag.mode_probabilities, diag.dominant_mode)
+                                        {
                                             ui.add_space(8.0);
                                             let mode_label = match dominant {
                                                 0 => "CV",
                                                 1 => "MNV",
                                                 _ => "?",
                                             };
-                                            let dominant_pct = probs.get(dominant).copied().unwrap_or(0.0) * 100.0;
+                                            let dominant_pct =
+                                                probs.get(dominant).copied().unwrap_or(0.0) * 100.0;
                                             ui.label(
-                                                egui::RichText::new(format!("{} {:.0}%", mode_label, dominant_pct))
-                                                    .color(wt.text)
-                                                    .size(10.0)
-                                                    .monospace(),
+                                                egui::RichText::new(format!(
+                                                    "{} {:.0}%",
+                                                    mode_label, dominant_pct
+                                                ))
+                                                .color(wt.text)
+                                                .size(10.0)
+                                                .monospace(),
                                             );
                                         }
                                         ui.add_space(8.0);
-                                        ui.label(egui::RichText::new("Obs").color(wt.text_dim).size(10.0));
                                         ui.label(
-                                            egui::RichText::new(format!("{}", diag.observation_count))
-                                                .color(wt.text)
-                                                .size(10.0)
-                                                .monospace(),
+                                            egui::RichText::new("Obs")
+                                                .color(wt.text_dim)
+                                                .size(10.0),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}",
+                                                diag.observation_count
+                                            ))
+                                            .color(wt.text)
+                                            .size(10.0)
+                                            .monospace(),
                                         );
                                         ui.add_space(8.0);
-                                        ui.label(egui::RichText::new("Last").color(wt.text_dim).size(10.0));
                                         ui.label(
-                                            egui::RichText::new(format_last_seen(aircraft_age_secs(aircraft)))
-                                                .color(wt.text)
-                                                .size(10.0)
-                                                .monospace(),
+                                            egui::RichText::new("Last")
+                                                .color(wt.text_dim)
+                                                .size(10.0),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format_last_seen(
+                                                aircraft_age_secs(aircraft),
+                                            ))
+                                            .color(wt.text)
+                                            .size(10.0)
+                                            .monospace(),
                                         );
                                         if let Some((label, color)) =
                                             position_source_badge(diag.last_position_source)
                                         {
                                             ui.add_space(8.0);
-                                            ui.label(egui::RichText::new("Src").color(wt.text_dim).size(10.0));
+                                            ui.label(
+                                                egui::RichText::new("Src")
+                                                    .color(wt.text_dim)
+                                                    .size(10.0),
+                                            );
                                             ui.label(
                                                 egui::RichText::new(label)
                                                     .color(color)
@@ -1472,11 +1527,21 @@ fn render_inline_detail(
                         if let Some(tar) = aircraft.track_angle_rate {
                             ui.add_space(2.0);
                             ui.horizontal(|ui| {
-                                let dir = if tar > 0.1 { "\u{21BB}" } else if tar < -0.1 { "\u{21BA}" } else { "-" };
+                                let dir = if tar > 0.1 {
+                                    "\u{21BB}"
+                                } else if tar < -0.1 {
+                                    "\u{21BA}"
+                                } else {
+                                    "-"
+                                };
                                 ui.label(
-                                    egui::RichText::new(format!("Turn: {:.1}\u{00B0}/s {}", tar.abs(), dir))
-                                        .color(wt.text_dim)
-                                        .size(10.0),
+                                    egui::RichText::new(format!(
+                                        "Turn: {:.1}\u{00B0}/s {}",
+                                        tar.abs(),
+                                        dir
+                                    ))
+                                    .color(wt.text_dim)
+                                    .size(10.0),
                                 );
                             });
                         }
@@ -1485,7 +1550,8 @@ fn render_inline_detail(
 
                         // Follow/Unfollow button
                         ui.horizontal(|ui| {
-                            let is_following = follow_state.following_icao.as_deref() == Some(selected_icao);
+                            let is_following =
+                                follow_state.following_icao.as_deref() == Some(selected_icao);
                             let follow_text = if is_following { "Unfollow" } else { "Follow" };
                             let follow_color = if is_following {
                                 egui::Color32::from_rgb(255, 100, 100)
@@ -1525,10 +1591,7 @@ fn render_inline_detail(
                     };
                     let pfd_width = ui.available_width().min(160.0);
                     let pfd_height = (pfd_width * 1.33).min(200.0);
-                    ui.add(
-                        MiniPfd::themed(&pfd_data, &wt)
-                            .size(egui::vec2(pfd_width, pfd_height)),
-                    );
+                    ui.add(MiniPfd::themed(&pfd_data, &wt).size(egui::vec2(pfd_width, pfd_height)));
                 });
             });
 
@@ -1561,7 +1624,12 @@ fn render_detail_section(
     follow_state: &mut CameraFollowState,
     app_config: &crate::config::AppConfig,
     clock: &SessionClock,
-    aircraft_query: &Query<(&crate::Aircraft, &TrailHistory, Option<&AircraftTypeInfo>, Option<&crate::aircraft::components::FusionDiagnostics>)>,
+    aircraft_query: &Query<(
+        &crate::Aircraft,
+        &TrailHistory,
+        Option<&AircraftTypeInfo>,
+        Option<&crate::aircraft::components::FusionDiagnostics>,
+    )>,
 ) {
     let label_color = egui::Color32::from_rgb(150, 150, 150);
     let value_color = egui::Color32::from_rgb(220, 220, 220);
