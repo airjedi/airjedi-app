@@ -6,17 +6,20 @@ use bevy::prelude::*;
 use bevy_egui::{egui, EguiContext, PrimaryEguiContext};
 use egui_tiles::{Behavior, SimplificationOptions, TabState, TileId, Tiles, UiResponse};
 
+use crate::adsb::FeedConnectionManager;
 use crate::aircraft::{
     components::FusionDiagnostics, list_panel::render_aircraft_list_pane_content,
     stats_panel::render_stats_pane_content, AircraftDisplayList, AircraftListState,
-    AircraftTypeInfo, CameraFollowState, DetailPanelState, HistoryChartActions,
-    HistoryChartState, SessionClock, StatsPanelState, TrailHistory,
+    AircraftTypeInfo, CameraFollowState, DetailPanelState, HistoryChartActions, HistoryChartState,
+    SessionClock, StatsPanelState, TrailHistory,
 };
 use crate::airspace::{AirspaceData, AirspaceDisplayState};
 use crate::bookmarks::{self, BookmarksPanelState};
+use crate::camera::PanToTarget;
+use crate::companion_display::CompanionDisplayState;
+use crate::config::CompanionProjectionMode;
 use crate::config::{self, AppConfig, SettingsUiState};
 use crate::coverage::CoverageState;
-use crate::adsb::FeedConnectionManager;
 use crate::debug_panel::{self, DebugPanelState};
 use crate::export::ExportState;
 use crate::inspector;
@@ -26,9 +29,6 @@ use crate::tools_window;
 use crate::ui_panels::{PanelId, UiPanelManager};
 use crate::view3d::sky::{SunState, TimeState};
 use crate::view3d::View3DState;
-use crate::camera::PanToTarget;
-use crate::companion_display::CompanionDisplayState;
-use crate::config::CompanionProjectionMode;
 use crate::{Aircraft, MapState, ZoomState};
 
 // =============================================================================
@@ -116,11 +116,7 @@ pub struct DockTreeState {
 }
 
 /// Panes grouped in the bottom tab container.
-const BOTTOM_PANES: &[DockPane] = &[
-    DockPane::Coverage,
-    DockPane::Export,
-    DockPane::Recording,
-];
+const BOTTOM_PANES: &[DockPane] = &[DockPane::Coverage, DockPane::Export, DockPane::Recording];
 
 /// Panes grouped in the right tab container.
 const RIGHT_PANES: &[DockPane] = &[
@@ -227,7 +223,7 @@ impl Default for DockTreeState {
             tiles.set_visible(pane_tile_ids[&pane], false);
         }
 
-        let tree = egui_tiles::Tree::new("dock_tree", root_id, tiles);
+        let tree = egui_tiles::Tree::new(egui::Id::unique("dock_tree"), root_id, tiles);
 
         Self {
             tree,
@@ -499,10 +495,8 @@ pub(crate) fn render_dock_pane(
 
         DockPane::Airspace => {
             render_pane_with_bg(bg, ui, |ui| {
-                let mut state = SystemState::<(
-                    ResMut<AirspaceDisplayState>,
-                    ResMut<AirspaceData>,
-                )>::new(world);
+                let mut state =
+                    SystemState::<(ResMut<AirspaceDisplayState>, ResMut<AirspaceData>)>::new(world);
                 let (mut display, mut data) = state.get_mut(world).unwrap();
                 tools_window::render_airspace_tab(ui, &mut display, &mut data);
             });
